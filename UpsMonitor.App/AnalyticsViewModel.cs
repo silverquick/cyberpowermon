@@ -57,6 +57,8 @@ public sealed class AnalyticsViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
         RefreshAnalyticsOptions();
+        // 件数や状態の文は取得時の言語で作られるため、非表示中に切り替えたときも次の表示で取り直す。
+        _lastAnalyticsRefresh = DateTimeOffset.MinValue;
         if (refresh) RefreshIfActive();
     }
 

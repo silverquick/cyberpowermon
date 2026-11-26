@@ -98,6 +98,11 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
         RefreshHistoryRangeOptions();
+        // 要約は保持している集計から今の言語で作り直す。凡例は取得時の言語で作られるため、
+        // 非表示中に切り替えたときも、次に表示したときに 5 秒の間引きを待たずに取り直す。
+        UpdatePeriodSummaries(_lastPeriodSummary);
+        UpdateTroubleSummaryText();
+        _lastHistoryRefresh = DateTimeOffset.MinValue;
         if (refresh) RefreshIfActive();
     }
 
@@ -358,10 +363,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
 
             if (!IsCurrent()) return;
             TroubleSummary = troubleSummary;
-            if (TroubleSummary is not null)
-            {
-                TroubleSummaryText = $"{TroubleSummary.TotalOutages} {L("TimesUnit")} ({FormatDuration(TroubleSummary.TotalOutageDuration)}) / {L("SagLabel")}: {TroubleSummary.VoltageSagCount}, {L("SurgeLabel")}: {TroubleSummary.VoltageSurgeCount}";
-            }
+            UpdateTroubleSummaryText();
 
             StateHistory = new HistoryStateTimelineData
             {
@@ -580,6 +582,14 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             new(L("HistoryReference50Hz"), "#6EE7B7", 50.0),
             new(L("HistoryReference60Hz"), "#93C5FD", 60.0),
         ];
+    }
+
+    private void UpdateTroubleSummaryText()
+    {
+        if (TroubleSummary is { } trouble)
+        {
+            TroubleSummaryText = $"{trouble.TotalOutages} {L("TimesUnit")} ({FormatDuration(trouble.TotalOutageDuration)}) / {L("SagLabel")}: {trouble.VoltageSagCount}, {L("SurgeLabel")}: {trouble.VoltageSurgeCount}";
+        }
     }
 
     private void UpdatePeriodSummaries(TelemetryPeriodSummary? summary)

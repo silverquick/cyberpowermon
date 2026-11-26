@@ -60,6 +60,62 @@ internal static class HistoryLifecycleTests
         vm.RefreshHistoryCommand.Execute(null); Check(calls.Count == 8, "manual refresh");
     }
 
+    // 設定タブで言語を切り替えて 5 秒以内に履歴へ戻ると、以前は次の定期更新まで旧言語の凡例と要約が残った。
+    public static void HiddenLanguageSwitchRelocalizesOnReturn()
+    {
+        var now = Now;
+        var calls = 0;
+        var queries = Queries() with
+        {
+            History = (_, from, to, _, _) => { calls++; return Task.FromResult(Result(from, to)); },
+            Trouble = (_, _, _, _, _, _) => Task.FromResult(new PowerTroubleSummary { TotalOutages = 2, VoltageSagCount = 1, TroubleEvents = [] }),
+        };
+        var language = LocalizationManager.Language;
+        try
+        {
+            LocalizationManager.Language = "en-US";
+            using var vm = new HistoryViewModel(queries, new(), e => throw e, () => now);
+            vm.SetSnapshot(Snapshot);
+            vm.SetActive(true);
+            Check(calls == 1 && vm.VoltageHistory!.Series[0].DisplayName == "Input voltage", "english legend");
+            Check(vm.PeriodOutageSummaryText.Contains(" times ") && vm.TroubleSummaryText.Contains("Sags: 1"), "english summaries");
+
+            vm.SetActive(false);
+            LocalizationManager.Language = "ja-JP";
+            vm.RefreshLanguage(refresh: false); vm.RefreshIfActive(); // MainViewModel.OnLanguageChanged と同じ順序
+            Check(calls == 1, "hidden language switch does not query");
+            Check(vm.PeriodOutageSummaryText.Contains(" 回 ") && vm.TroubleSummaryText.Contains("電圧低下(サグ): 1"),
+                "summaries are relocalized immediately without a query");
+
+            now = now.AddSeconds(1);
+            vm.SetActive(true);
+            Check(calls == 2 && vm.VoltageHistory!.Series[0].DisplayName == "入力電圧" &&
+                vm.VoltageHistory.Series[1].DisplayName == LocalizationManager.Get("HistorySeriesOutputVoltage"),
+                "returning within the five second throttle reloads the legend in the new language");
+            vm.SetActive(false); now = now.AddSeconds(1); vm.SetActive(true);
+            Check(calls == 2, "throttle applies again after the language reload");
+        }
+        finally { LocalizationManager.Language = language; }
+    }
+
+    public static void MainNavigationAutomationNames()
+    {
+        // TabItem の見出しは StackPanel なので、名前を明示しないと UIA 名が TabItem.ToString() になる。
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
+        var xaml = File.ReadAllText(Path.Combine(root, "UpsMonitor.App/MainWindow.xaml"));
+        var tabs = Regex.Matches(xaml, @"^            <TabItem(?=[\s>])[^>]*>", RegexOptions.Multiline);
+        Check(tabs.Count == 8, "eight main navigation tabs");
+        var names = tabs.Select(tab => Regex.Match(tab.Value, @"AutomationProperties\.Name=""\{DynamicResource (\w+)\}""").Groups[1].Value).ToArray();
+        Check(names.SequenceEqual(["Dashboard", "History", "Ups", "Analytics", "Devices", "Actions", "Logs", "Settings"]),
+            "every main tab has its localized automation name");
+        foreach (var language in new[] { "ja-JP", "en-US" })
+        {
+            var resources = System.Xml.Linq.XDocument.Load(Path.Combine(root, "UpsMonitor.App/Resources", $"Strings.{language}.xaml"))
+                .Root!.Elements().Select(e => e.Attribute(System.Xml.Linq.XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value).ToHashSet();
+            foreach (var name in names) Check(resources.Contains(name), $"automation name key exists {language} {name}");
+        }
+    }
+
     public static void LatestWinsEveryAwait() => LatestWinsEveryAwaitAsync().GetAwaiter().GetResult();
     private static async Task LatestWinsEveryAwaitAsync()
     {

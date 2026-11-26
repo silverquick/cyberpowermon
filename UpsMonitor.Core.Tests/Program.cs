@@ -17,6 +17,8 @@ var tests = new (string Name, Action Run)[]
     ("History and Logs share export workflow", SharedExportViewModelTests.HistoryAndLogsShareExport),
     ("History derived charts reference lines and raw health fallback", HistoryLifecycleTests.ChartProjectionsAndHealthFallback),
     ("History activation language and snapshot intervals", HistoryLifecycleTests.ActivationLanguageAndSnapshots),
+    ("History hidden language switch relocalizes legend and summaries on return", HistoryLifecycleTests.HiddenLanguageSwitchRelocalizesOnReturn),
+    ("Main navigation tabs expose localized automation names", HistoryLifecycleTests.MainNavigationAutomationNames),
     ("History latest wins at every query await", HistoryLifecycleTests.LatestWinsEveryAwait),
     ("History energy report notification counts and costs", HistoryLifecycleTests.ReportNotificationsAndCosts),
     ("History failure cancellation and disposal", HistoryLifecycleTests.FailureCancellationDisposal),
