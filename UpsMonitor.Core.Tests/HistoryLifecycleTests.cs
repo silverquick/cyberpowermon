@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using UpsMonitor.App;
 using UpsMonitor.Core;
 using static HistoryViewModelTests;
@@ -82,18 +83,174 @@ internal static class HistoryLifecycleTests
 
             vm.SetActive(false);
             LocalizationManager.Language = "ja-JP";
-            vm.RefreshLanguage(refresh: false); vm.RefreshIfActive(); // MainViewModel.OnLanguageChanged と同じ順序
+            OnLanguageChanged(vm);
             Check(calls == 1, "hidden language switch does not query");
-            Check(vm.PeriodOutageSummaryText.Contains(" 回 ") && vm.TroubleSummaryText.Contains("電圧低下(サグ): 1"),
-                "summaries are relocalized immediately without a query");
+            Check(vm.VoltageHistory!.Series[0].DisplayName == "入力電圧" && vm.PeriodOutageSummaryText.Contains(" 回 ") &&
+                vm.TroubleSummaryText.Contains("電圧低下(サグ): 1"), "legend and summaries are relocalized immediately without a query");
 
             now = now.AddSeconds(1);
             vm.SetActive(true);
             Check(calls == 2 && vm.VoltageHistory!.Series[0].DisplayName == "入力電圧" &&
                 vm.VoltageHistory.Series[1].DisplayName == LocalizationManager.Get("HistorySeriesOutputVoltage"),
-                "returning within the five second throttle reloads the legend in the new language");
+                "returning within the five second throttle reloads once in the new language");
             vm.SetActive(false); now = now.AddSeconds(1); vm.SetActive(true);
-            Check(calls == 2, "throttle applies again after the language reload");
+            vm.RefreshIfActive();
+            Check(calls == 2, "throttle applies again and RefreshIfActive does not repeat the language reload");
+        }
+        finally { LocalizationManager.Language = language; }
+    }
+
+    // MainViewModel.OnLanguageChanged と同じ順序（RefreshLanguage → スナップショット再適用 → RefreshIfActive）。
+    private static void OnLanguageChanged(HistoryViewModel vm)
+    {
+        vm.RefreshLanguage(refresh: false);
+        vm.RefreshForSnapshot();
+        vm.RefreshIfActive();
+    }
+
+    public static void ActiveLanguageSwitchQueriesOnce()
+    {
+        var now = Now;
+        var tokens = new List<CancellationToken>();
+        var queries = Queries() with
+        {
+            History = (_, from, to, _, token) => { tokens.Add(token); return Task.FromResult(Result(from, to)); },
+        };
+        var language = LocalizationManager.Language;
+        try
+        {
+            LocalizationManager.Language = "en-US";
+            using var vm = new HistoryViewModel(queries, new(), e => throw e, () => now);
+            vm.SetSnapshot(Snapshot); vm.SetActive(true);
+            Check(tokens.Count == 1, "initial query");
+            // 定期取得の条件（10 秒）を満たすスナップショットが、言語の通知と同時に再適用される場合も1回だけ。
+            now = now.AddSeconds(20); vm.SetSnapshot(Snapshot with { Timestamp = now });
+            LocalizationManager.Language = "ja-JP"; OnLanguageChanged(vm);
+            Check(tokens.Count == 2 && !tokens[1].IsCancellationRequested, "visible language switch queries exactly once");
+            Check(vm.VoltageHistory!.Series[0].DisplayName == "入力電圧", "visible switch publishes the new language");
+            vm.RefreshForSnapshot(); vm.RefreshIfActive();
+            Check(tokens.Count == 2, "no follow-up duplicate after the language reload");
+        }
+        finally { LocalizationManager.Language = language; }
+    }
+
+    public static void SlowOrFailedReloadKeepsNewLanguage() => SlowOrFailedReloadKeepsNewLanguageAsync().GetAwaiter().GetResult();
+    private static async Task SlowOrFailedReloadKeepsNewLanguageAsync()
+    {
+        var now = Now;
+        var calls = 0;
+        var pending = new TaskCompletionSource<TelemetryHistoryResult>();
+        var queries = Queries() with
+        {
+            History = (_, from, to, _, _) => ++calls == 1 ? Task.FromResult(Result(from, to)) : pending.Task,
+            Trouble = (_, _, _, _, _, _) => Task.FromResult(new PowerTroubleSummary { TotalOutages = 2, VoltageSagCount = 1, TroubleEvents = [] }),
+        };
+        var errors = new List<Exception>();
+        var language = LocalizationManager.Language;
+        try
+        {
+            LocalizationManager.Language = "en-US";
+            using (var empty = new HistoryViewModel(queries, new(), e => throw e, () => now))
+            {
+                LocalizationManager.Language = "ja-JP"; empty.RefreshLanguage(refresh: false);
+                Check(empty.VoltageHistory is null && empty.StateHistory is null && empty.PeriodOutageSummaryText == "-" &&
+                    empty.PeriodVoltageSummaryText == "-" && empty.TroubleSummaryText == "-", "no data keeps the initial dashes");
+                LocalizationManager.Language = "en-US";
+            }
+
+            using var vm = new HistoryViewModel(queries, new(), errors.Add, () => now);
+            vm.SetSnapshot(Snapshot); vm.SetActive(true);
+            Check(calls == 1 && vm.VoltageHistory!.Series[0].DisplayName == "Input voltage" && vm.StateHistory is not null, "english initial");
+
+            vm.SetActive(false);
+            LocalizationManager.Language = "ja-JP"; OnLanguageChanged(vm);
+            now = now.AddSeconds(1); vm.SetActive(true);
+            Check(calls == 2 && vm.IsHistoryLoading, "slow reload in flight");
+            Check(vm.VoltageHistory!.Series[0].DisplayName == "入力電圧" &&
+                vm.HealthHistory!.Series[0].DisplayName == LocalizationManager.Get("HistorySeriesVendorHealth") &&
+                vm.FrequencyHistory!.ReferenceLines[0].DisplayName == LocalizationManager.Get("HistoryReference50Hz") &&
+                vm.PeriodOutageSummaryText.Contains(" 回 ") && vm.TroubleSummaryText.Contains("電圧低下(サグ): 1"),
+                "legend, reference lines and summaries are new while the reload is slow");
+
+            pending.SetException(new IOException("synthetic failure"));
+            await Task.Yield();
+            Check(errors.Count == 1 && !vm.IsHistoryLoading, "failure reported");
+            Check(vm.VoltageHistory!.Series[0].DisplayName == "入力電圧" && vm.TroubleSummaryText.Contains("電圧低下(サグ): 1"),
+                "failed reload keeps the new language");
+        }
+        finally { LocalizationManager.Language = language; }
+    }
+
+    public static void PartialReloadKeepsGenerationsSeparate() => PartialReloadKeepsGenerationsSeparateAsync().GetAwaiter().GetResult();
+    private static async Task PartialReloadKeepsGenerationsSeparateAsync()
+    {
+        var now = Now;
+        var generation = 0;
+        var errors = new List<Exception>();
+        var queries = Queries() with
+        {
+            History = (_, from, to, _, _) => Task.FromResult(Result(from, to, ++generation)),
+            Trouble = (_, _, _, _, _, _) => generation == 1
+                ? Task.FromResult(new PowerTroubleSummary { TotalOutages = 1, TroubleEvents = [] })
+                : Task.FromException<PowerTroubleSummary>(new IOException("synthetic trouble failure")),
+        };
+        var language = LocalizationManager.Language;
+        try
+        {
+            LocalizationManager.Language = "en-US";
+            using var vm = new HistoryViewModel(queries, new(), errors.Add, () => now);
+            vm.SetSnapshot(Snapshot);
+            await vm.RefreshHistoryAsync();
+            var firstFrom = vm.StateHistory!.From;
+            now = now.AddMinutes(1);
+            await vm.RefreshHistoryAsync();
+            Check(errors.Count == 1 && vm.VoltageHistory!.From == firstFrom.AddMinutes(1) && vm.StateHistory!.From == firstFrom &&
+                vm.TroubleSummary!.TotalOutages == 1, "partial failure: charts are new, timeline and trouble stay from the first fetch");
+
+            LocalizationManager.Language = "ja-JP"; vm.RefreshLanguage(refresh: false);
+            Check(vm.VoltageHistory!.From == firstFrom.AddMinutes(1) && vm.VoltageHistory.Series[0].DisplayName == "入力電圧" &&
+                vm.PeriodVoltageSummaryText.Contains("Min 2V") && vm.StateHistory!.From == firstFrom &&
+                vm.TroubleSummaryText.StartsWith("1 回 "), "relocalizing keeps each displayed generation");
+        }
+        finally { LocalizationManager.Language = language; }
+    }
+
+    public static void RapidLanguageSwitchesLatestWins() => RapidLanguageSwitchesLatestWinsAsync().GetAwaiter().GetResult();
+    private static async Task RapidLanguageSwitchesLatestWinsAsync()
+    {
+        var now = Now;
+        var pending = new List<(TaskCompletionSource<TelemetryHistoryResult> Completion, DateTimeOffset From, DateTimeOffset To)>();
+        var initial = true;
+        var queries = Queries() with
+        {
+            History = (_, from, to, _, _) =>
+            {
+                if (initial) { initial = false; return Task.FromResult(Result(from, to)); }
+                var completion = new TaskCompletionSource<TelemetryHistoryResult>();
+                pending.Add((completion, from, to));
+                return completion.Task;
+            },
+        };
+        var errors = new List<Exception>();
+        var language = LocalizationManager.Language;
+        try
+        {
+            LocalizationManager.Language = "en-US";
+            using var vm = new HistoryViewModel(queries, new(), errors.Add, () => now);
+            vm.SetSnapshot(Snapshot); vm.SetActive(true);
+            foreach (var (code, legend) in new[] { ("ja-JP", "入力電圧"), ("en-US", "Input voltage"), ("ja-JP", "入力電圧") })
+            {
+                LocalizationManager.Language = code; OnLanguageChanged(vm);
+                Check(vm.VoltageHistory!.Series[0].DisplayName == legend, "immediate legend " + code);
+            }
+            Check(pending.Count == 3, "one request per switch");
+            pending[2].Completion.SetResult(Result(pending[2].From, pending[2].To, 3));
+            await Task.Yield();
+            pending[0].Completion.SetResult(Result(pending[0].From, pending[0].To, 1));
+            pending[1].Completion.SetResult(Result(pending[1].From, pending[1].To, 2));
+            await Task.Yield();
+            Check(errors.Count == 0 && !vm.IsHistoryLoading && vm.VoltageHistory!.Series[0].DisplayName == "入力電圧" &&
+                vm.PeriodVoltageSummaryText.Contains("Min 3V"), "only the latest request is published");
         }
         finally { LocalizationManager.Language = language; }
     }
@@ -102,16 +259,19 @@ internal static class HistoryLifecycleTests
     {
         // TabItem の見出しは StackPanel なので、名前を明示しないと UIA 名が TabItem.ToString() になる。
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
-        var xaml = File.ReadAllText(Path.Combine(root, "UpsMonitor.App/MainWindow.xaml"));
-        var tabs = Regex.Matches(xaml, @"^            <TabItem(?=[\s>])[^>]*>", RegexOptions.Multiline);
-        Check(tabs.Count == 8, "eight main navigation tabs");
-        var names = tabs.Select(tab => Regex.Match(tab.Value, @"AutomationProperties\.Name=""\{DynamicResource (\w+)\}""").Groups[1].Value).ToArray();
+        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var window = XDocument.Load(Path.Combine(root, "UpsMonitor.App/MainWindow.xaml"));
+        var navigation = window.Descendants(presentation + "TabControl")
+            .Single(e => (string?)e.Attribute("Style") == "{StaticResource MainNavigationStyle}");
+        var tabs = navigation.Elements(presentation + "TabItem").ToArray();
+        Check(tabs.Length == 8, "eight main navigation tabs");
+        var names = tabs.Select(tab => Regex.Match((string?)tab.Attribute("AutomationProperties.Name") ?? "", @"^\{DynamicResource (\w+)\}$").Groups[1].Value).ToArray();
         Check(names.SequenceEqual(["Dashboard", "History", "Ups", "Analytics", "Devices", "Actions", "Logs", "Settings"]),
             "every main tab has its localized automation name");
         foreach (var language in new[] { "ja-JP", "en-US" })
         {
-            var resources = System.Xml.Linq.XDocument.Load(Path.Combine(root, "UpsMonitor.App/Resources", $"Strings.{language}.xaml"))
-                .Root!.Elements().Select(e => e.Attribute(System.Xml.Linq.XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value).ToHashSet();
+            var resources = XDocument.Load(Path.Combine(root, "UpsMonitor.App/Resources", $"Strings.{language}.xaml"))
+                .Root!.Elements().Select(e => e.Attribute(XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value).ToHashSet();
             foreach (var name in names) Check(resources.Contains(name), $"automation name key exists {language} {name}");
         }
     }

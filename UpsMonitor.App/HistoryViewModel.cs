@@ -46,6 +46,12 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
     private string _periodCostSummaryText = "-";
     private string _periodCo2SummaryText = "-";
     private TelemetryPeriodSummary? _lastPeriodSummary;
+    // 表示中のグラフと状態タイムラインの元データ。言語を切り替えたとき、取得し直さずに凡例を作り直す。
+    // 途中で失敗した取得では、グラフだけが新しい世代になることがあるので、両者を別々に持つ。
+    private (TelemetryHistoryResult History, UpsSnapshot? Snapshot)? _chartSource;
+    private TelemetryHistoryResult? _stateSource;
+    // 言語を切り替えてから、まだ新しい取得を始めていない。表示中か次の表示で、間引かずに1回だけ取り直す。
+    private bool _languageReloadPending;
     private IReadOnlyList<EnergyReportItem> _energyReports = [];
 
     public int HistoryExportRange { get; set; }
@@ -83,14 +89,15 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
     public void SetActive(bool active)
     {
         _active = active;
-        if (!_disposed && active && _lastSnapshot is not null && _now() - _lastHistoryRefresh >= TimeSpan.FromSeconds(5))
+        if (!_disposed && active && _lastSnapshot is not null &&
+            (_languageReloadPending || _now() - _lastHistoryRefresh >= TimeSpan.FromSeconds(5)))
             _ = RefreshHistoryAsync();
     }
 
     public void RefreshForSnapshot()
     {
         if (!_disposed && _queries is not null && _active && _lastSnapshot is { } snapshot &&
-            snapshot.Timestamp - _lastHistoryRefresh >= TimeSpan.FromSeconds(10))
+            (_languageReloadPending || snapshot.Timestamp - _lastHistoryRefresh >= TimeSpan.FromSeconds(10)))
             _ = RefreshHistoryAsync();
     }
 
@@ -98,17 +105,20 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
         RefreshHistoryRangeOptions();
-        // 要約は保持している集計から今の言語で作り直す。凡例は取得時の言語で作られるため、
-        // 非表示中に切り替えたときも、次に表示したときに 5 秒の間引きを待たずに取り直す。
+        // 凡例と要約は、表示中の取得結果から今の言語ですぐ作り直す（取得が遅い・失敗するときも旧言語を残さない）。
+        if (_chartSource is { } charts) PublishCharts(charts.History, charts.Snapshot);
+        if (_stateSource is { } state) PublishStateHistory(state);
         UpdatePeriodSummaries(_lastPeriodSummary);
         UpdateTroubleSummaryText();
-        _lastHistoryRefresh = DateTimeOffset.MinValue;
+        // 取り直しは、表示中なら RefreshIfActive と RefreshForSnapshot の先に来た方で1回、非表示なら次の表示で1回。
+        _languageReloadPending = true;
         if (refresh) RefreshIfActive();
     }
 
+    /// <summary>言語の切り替え後、まだ取り直していなければ、表示中のときに1回だけ取り直す。</summary>
     public void RefreshIfActive()
     {
-        if (!_disposed && _active && _lastSnapshot is not null) _ = RefreshHistoryAsync();
+        if (!_disposed && _active && _lastSnapshot is not null && _languageReloadPending) _ = RefreshHistoryAsync();
     }
 
     public void SetWaitingState() => HistoryStatus = _queries is null ? L("HistoryUnavailable") : L("HistoryWaitingForUps");
@@ -264,6 +274,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
 
         IsHistoryLoading = true;
         HistoryStatus = L("HistoryLoading");
+        _languageReloadPending = false;
         var to = _now();
         var from = to - range.Duration;
         _lastHistoryRefresh = to;
@@ -279,53 +290,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             if (!IsCurrent()) return;
             var statistics = await _queries.Statistics(refreshCancellation.Token);
             if (!IsCurrent()) return;
-            var markers = history.Events.Select(ToHistoryEventMarker).ToArray();
-
-            VoltageHistory = Chart(
-                history,
-                markers,
-                [
-                    Series(TelemetryMetric.InputVoltage, "HistorySeriesInputVoltage", "#3B82F6"),
-                    Series(TelemetryMetric.OutputVoltage, "HistorySeriesOutputVoltage", "#22D3EE"),
-                ],
-                VoltageReferenceLines());
-            LoadHistory = Chart(
-                history,
-                markers,
-                [Series(TelemetryMetric.LoadPercent, "HistorySeriesLoad", "#F59E0B")]);
-            PowerHistory = Chart(
-                history,
-                markers,
-                [
-                    Series(TelemetryMetric.ActivePowerWatts, "HistorySeriesActivePower", "#60A5FA"),
-                    Series(TelemetryMetric.ApparentPowerVoltAmperes, "HistorySeriesApparentPower", "#A78BFA"),
-                ],
-                PowerReferenceLines());
-            BatteryChargeHistory = Chart(
-                history,
-                markers,
-                [Series(TelemetryMetric.BatteryPercent, "HistorySeriesBatteryCharge", "#22C55E")],
-                BatteryChargeReferenceLines());
-            RuntimeHistory = Chart(
-                history,
-                markers,
-                [Series(TelemetryMetric.RuntimeMinutes, "HistorySeriesRuntime", "#A78BFA")]);
-            BatteryVoltageHistory = Chart(
-                history,
-                markers,
-                [Series(TelemetryMetric.BatteryVoltage, "HistorySeriesBatteryVoltage", "#38BDF8")]);
-            HealthHistory = HealthChart(history, markers);
-            PowerFactorHistory = PowerFactorChart(history, markers);
-            FrequencyHistory = Chart(
-                history,
-                markers,
-                [Series(TelemetryMetric.FrequencyHertz, "HistorySeriesFrequency", "#10B981")],
-                FrequencyReferenceLines());
-            TemperatureHistory = Chart(
-                history,
-                markers,
-                [Series(TelemetryMetric.TemperatureCelsius, "HistorySeriesTemperature", "#F43F5E")]);
-            EnergyHistory = EnergyChart(history, markers);
+            PublishCharts(history, _lastSnapshot);
             UpdatePeriodSummaries(history.Summary);
 
             // 電力量レポート（日次/月次）の取得
@@ -365,13 +330,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             TroubleSummary = troubleSummary;
             UpdateTroubleSummaryText();
 
-            StateHistory = new HistoryStateTimelineData
-            {
-                From = history.From,
-                To = history.To,
-                StateChanges = history.StateChanges,
-                Events = markers,
-            };
+            PublishStateHistory(history);
             HistoryStatus = LocalizationManager.Format(
                 "HistoryStatusFormat",
                 history.SourceSampleCount,
@@ -402,11 +361,75 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
 
         bool IsCurrent() => !_disposed && !refreshCancellation.IsCancellationRequested &&
             ReferenceEquals(_historyRefreshCancellation, refreshCancellation);
+    }
 
-        (TelemetryMetric Metric, string LabelKey, string Color) Series(
+    private void PublishCharts(TelemetryHistoryResult history, UpsSnapshot? snapshot)
+    {
+        _chartSource = (history, snapshot);
+        var markers = history.Events.Select(ToHistoryEventMarker).ToArray();
+
+        VoltageHistory = Chart(
+            history,
+            markers,
+            [
+                Series(TelemetryMetric.InputVoltage, "HistorySeriesInputVoltage", "#3B82F6"),
+                Series(TelemetryMetric.OutputVoltage, "HistorySeriesOutputVoltage", "#22D3EE"),
+            ],
+            VoltageReferenceLines(snapshot));
+        LoadHistory = Chart(
+            history,
+            markers,
+            [Series(TelemetryMetric.LoadPercent, "HistorySeriesLoad", "#F59E0B")]);
+        PowerHistory = Chart(
+            history,
+            markers,
+            [
+                Series(TelemetryMetric.ActivePowerWatts, "HistorySeriesActivePower", "#60A5FA"),
+                Series(TelemetryMetric.ApparentPowerVoltAmperes, "HistorySeriesApparentPower", "#A78BFA"),
+            ],
+            PowerReferenceLines(snapshot));
+        BatteryChargeHistory = Chart(
+            history,
+            markers,
+            [Series(TelemetryMetric.BatteryPercent, "HistorySeriesBatteryCharge", "#22C55E")],
+            BatteryChargeReferenceLines(snapshot));
+        RuntimeHistory = Chart(
+            history,
+            markers,
+            [Series(TelemetryMetric.RuntimeMinutes, "HistorySeriesRuntime", "#A78BFA")]);
+        BatteryVoltageHistory = Chart(
+            history,
+            markers,
+            [Series(TelemetryMetric.BatteryVoltage, "HistorySeriesBatteryVoltage", "#38BDF8")]);
+        HealthHistory = HealthChart(history, markers);
+        PowerFactorHistory = PowerFactorChart(history, markers);
+        FrequencyHistory = Chart(
+            history,
+            markers,
+            [Series(TelemetryMetric.FrequencyHertz, "HistorySeriesFrequency", "#10B981")],
+            FrequencyReferenceLines());
+        TemperatureHistory = Chart(
+            history,
+            markers,
+            [Series(TelemetryMetric.TemperatureCelsius, "HistorySeriesTemperature", "#F43F5E")]);
+        EnergyHistory = EnergyChart(history, markers);
+
+        static (TelemetryMetric Metric, string LabelKey, string Color) Series(
             TelemetryMetric metric,
             string labelKey,
             string color) => (metric, labelKey, color);
+    }
+
+    private void PublishStateHistory(TelemetryHistoryResult history)
+    {
+        _stateSource = history;
+        StateHistory = new HistoryStateTimelineData
+        {
+            From = history.From,
+            To = history.To,
+            StateChanges = history.StateChanges,
+            Events = history.Events.Select(ToHistoryEventMarker).ToArray(),
+        };
     }
 
     private static HistoryChartData Chart(
@@ -471,15 +494,15 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         TelemetryMetric metric) =>
         history.Metrics.TryGetValue(metric, out var metricHistory) ? metricHistory.Points : [];
 
-    private IReadOnlyList<HistoryChartReferenceLine> VoltageReferenceLines()
+    private static IReadOnlyList<HistoryChartReferenceLine> VoltageReferenceLines(UpsSnapshot? snapshot)
     {
         var lines = new List<HistoryChartReferenceLine>();
-        if (_lastSnapshot?.LowVoltageTransfer is { } low)
+        if (snapshot?.LowVoltageTransfer is { } low)
         {
             lines.Add(new(L("HistoryReferenceLowTransfer"), "#F59E0B", low));
         }
 
-        if (_lastSnapshot?.HighVoltageTransfer is { } high)
+        if (snapshot?.HighVoltageTransfer is { } high)
         {
             lines.Add(new(L("HistoryReferenceHighTransfer"), "#F97316", high));
         }
@@ -487,10 +510,10 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         return lines;
     }
 
-    private IReadOnlyList<HistoryChartReferenceLine> PowerReferenceLines()
+    private static IReadOnlyList<HistoryChartReferenceLine> PowerReferenceLines(UpsSnapshot? snapshot)
     {
         var lines = new List<HistoryChartReferenceLine>();
-        if (_lastSnapshot?.ConfigActivePower is { } ratedWatts)
+        if (snapshot?.ConfigActivePower is { } ratedWatts)
         {
             lines.Add(new(L("HistoryReferenceRatedPower"), "#EF4444", ratedWatts));
         }
@@ -498,15 +521,15 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         return lines;
     }
 
-    private IReadOnlyList<HistoryChartReferenceLine> BatteryChargeReferenceLines()
+    private static IReadOnlyList<HistoryChartReferenceLine> BatteryChargeReferenceLines(UpsSnapshot? snapshot)
     {
         var lines = new List<HistoryChartReferenceLine>();
-        if (_lastSnapshot?.WarningCapacityLimit is { } warn)
+        if (snapshot?.WarningCapacityLimit is { } warn)
         {
             lines.Add(new(L("HistoryReferenceWarningCapacity"), "#F59E0B", warn));
         }
 
-        if (_lastSnapshot?.RemainingCapacityLimit is { } low)
+        if (snapshot?.RemainingCapacityLimit is { } low)
         {
             lines.Add(new(L("HistoryReferenceShutdownCapacity"), "#EF4444", low));
         }
@@ -575,7 +598,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         };
     }
 
-    private IReadOnlyList<HistoryChartReferenceLine> FrequencyReferenceLines()
+    private static IReadOnlyList<HistoryChartReferenceLine> FrequencyReferenceLines()
     {
         return
         [
