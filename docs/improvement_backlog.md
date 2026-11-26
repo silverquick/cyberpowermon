@@ -266,6 +266,7 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 - **所有権**: MainViewModel は 3,104 行から 1,175 行へ縮小し、engine lifecycle・snapshot 配布・共通状態と監視表示の projection を担当する。store/save/effects は constructor で注入。履歴・Analytics の CTS は要求自身が finally で Dispose し、置換と終了時は Cancel する。
 - **互換性の判断**: SettingsDraft は採用しない。言語・テーマ・自動起動・通知・料金など既存の即時反映を維持し、保存失敗時も編集内容を保持する。共有 config の形式と編集方式を維持し、保存成功後に engine へ反映する。健全性の警告しきい値は BatteryHealth 側に置き、Settings の保存処理が検証・保存する。
 - **検証**: Core.Tests から実 VM をソースリンクし、合成 SQLite と WPF 非依存 adapter で選択保持・日英切替・取得条件・latest-wins・保存失敗・公式記録と補完・24時間件数・基準と購入日・Dispose を検証。XAML の nested binding と日英キーを照合。全 130/130 件、Debug 警告0件。
+- **対象外**: タブ単位の View 分割は今回の対象外。
 
 ### 2026-11-27 最終画面確認（Release 0.1.031、`d888c34` と同じコード）
 
