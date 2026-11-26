@@ -6,7 +6,7 @@
 
 本書は `docs/performance/*_analysis.md` と全 `docs/*/{implementation_plan,task,walkthrough}.md` を読み、walkthrough の記載だけでなく `UpsMonitor.*` の実コードと `git log` を照合して、提案済み施策の実装状況と積み残しを整理したものである。なお、依頼背景には .NET 8 とあるが、現コードの `UpsMonitor.App/UpsMonitor.App.csproj` は `net10.0-windows` を対象としているため、以下の設計は現行コードを正としている。
 
-## 実装状況（2026-11-20 更新）
+## 実装状況（2026-11-27 更新）
 
 Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Antigravity / 統合: Claude）で #1・#2・#4 を実装・main へ統合済み。
 #3 は Antigravity のワークスペース信頼確認でエージェント起動がブロックされたため Codex `gpt-5.6-terra`（medium）へ切り替え、Core/Infrastructure・UI統合の2waveで実装・main へ統合済み。
@@ -19,9 +19,11 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 | 4 | 日次電力量の正確化＋月次集計 | ✅ 実装済み | Core/SQLite `96e2879`（正確化は旧 API ラッパー経由で既存 UI にも反映）、月次 UI `727c9c7` |
 | 5 | エクスポート全期間＋ストリーミング | ✅ 実装済み（0.1.018） | `feature/export-all-range-streaming` |
 | 6 | 保存済みログのフィルタ | ✅ 実装済み（0.1.017） | `feature/logs-saved-event-filter` |
-| 7 | MainViewModel の責務分割 | ✅ 実装済み（統合・画面確認待ち、0.1.029） | `refactor/mainviewmodel-split` |
+| 7 | MainViewModel の責務分割 | ✅ 実装済み（0.1.029、main 統合済み、2026-11-27 画面確認済み） | `refactor/mainviewmodel-split`、Merge `56622de` |
 | 8 | ReadyToRun 発行設定の検証 | 検証済み・不採用 | 下記 #8 |
-| 9 | 電力量レポート DataGrid の更新通知 | ✅ 実装済み（統合・画面確認待ち、0.1.029） | `refactor/mainviewmodel-split` |
+| 9 | 電力量レポート DataGrid の更新通知 | ✅ 実装済み（0.1.029、main 統合済み、2026-11-27 画面確認済み） | `refactor/mainviewmodel-split`、Merge `56622de` |
+| 10 | 英語切替後の UI Automation のタブ内容と見出し名 | 未着手（`fix/uia-tabs-and-language-refresh` で対応中） | 下記 #10 |
+| 11 | 言語切替後の History の凡例・要約の更新遅延 | 未着手（`fix/uia-tabs-and-language-refresh` で対応中） | 下記 #11 |
 
 ### 固定日本語の表示修正（実装済み、0.1.026）
 
@@ -31,9 +33,9 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 
 `fix/analytics-i18n-and-days`: 見出し・分数・凡例・ツールチップを日英リソース化。日数は有効な分バケット数を1,440で割った24時間換算（小数1桁）と明記し、`0.1` の固定文字による誤表示を修正。電力・電圧・負荷率の件数も生サンプル数から分数へ統一。対応する未着手項目は既存一覧になし。他タブの日本語残留は後続課題。
 
-### その他の実装済み改修（#1〜#9 とは別枠、2026-09-17 以降）
+### その他の実装済み改修（2026-09-17 以降）
 
-`git log --first-parent --oneline 80044e9..6cef449` と `git log --first-parent --oneline 6cef449..74ebc10` で確認した範囲。docs のみのマージは表から除外。#5・#6 も含め、0.1.017〜0.1.026 の履歴を以下にまとめる。
+`git log --first-parent --oneline 80044e9..d888c34` と `git log --merges --first-parent` で履歴を確認した。0.1.016 までの改修と、#5・#6・#7・#9 を含む 0.1.017〜0.1.031 のリリース履歴を以下にまとめる。
 
 | 種別 | 内容 | 関連コミット |
 |---|---|---|
@@ -54,6 +56,10 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 | fix(analytics)（0.1.025） | Analytics の日英表示・日数書式を修正し、件数を有効な分数へ統一 | `fix/analytics-i18n-and-days`、Merge `c8d2561` |
 | fix(ui)（0.1.026） | Dashboard・History・通知テストの固定日本語を日英リソース化し、概算列も言語切替で更新 | `fix/remaining-ui-i18n`、Merge `74ebc10` |
 | fix(history)（0.1.027） | 健全性グラフで観測件数が `maximumPoints` を超える場合に紀元揃えの等時間幅バケットへ間引き、必要な3列の流し読みで最小・平均・最大を集約して高速化・描画負荷を軽減 | `fix/health-chart-downsample` |
+| fix(health)（0.1.028） | 健全性記録の「記録時の状況」の区切りを日本語の「・」と英語の空白付き「 · 」にし、言語切替時に既存の記録一覧も更新。実リソースで区切り文字と空白を検証するテストを追加 | `fix/official-context-separator`、Merge `f5df5e5` |
+| refactor（0.1.029、#7・#9） | MainViewModel の責務分割と電力量レポート DataGrid の差分更新 | `refactor/mainviewmodel-split`、Merge `56622de` |
+| fix(ui)（0.1.030） | Analytics の日英の説明文を指標・期間の操作欄の左側で折り返し、狭いウィンドウでも読めるように修正 | `fix/analytics-description-wrap`、Merge `4a8e225` |
+| fix(ui)（0.1.031） | Analytics の Sample Minutes の英語表記を短縮し、日英のツールチップで 24 時間換算の日数の求め方を説明。ツールチップの配色をテーマに合わせ、長文を折り返し、ミニモニターのボタンも日英に対応 | `fix/analytics-sample-minutes-wrap`、Merge `d888c34` |
 
 #5 は 0.1.018、#6 は 0.1.017 で実装済み。
 
@@ -139,7 +145,7 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 | SQLite: 日次 N+1 解消、複数メトリック一括取得、サグ／サージ単一走査、cleanup 索引、PRAGMA 調整 | 実装済み（機能精度の残件は 4） | `SqliteTelemetryQueries` と `SqliteTelemetryStore.ExecuteSchemaAsync` を確認。`8018f3c`、`330ff76` に履歴あり |
 | バックグラウンド: ポーリング待機、イベント定常時割当、HID バッファ／Parser／Mapper、Webhook retry、CommandRunner の drain／kill | 実装済み | `Monitoring.WaitForNextPollAsync`、`UpsEventDetector.Observe`、`HidDeviceSession`、`HidReportParser`、`UpsHidMapper`、`WebhookNotifier`、`CommandRunner` を確認 |
 | 機能: 日付・種別ログ、日次／月次レポート、力率 Analytics、全期間 export、カスタムアラート通知 | 一部のみ実装 | それぞれ 1、3〜6 に分解。walkthrough の完了表現より実コードを優先した |
-| `MainViewModel` 責務分割 | 実装済み（統合待ち） | `refactor/mainviewmodel-split` で Analytics・History・Settings・BatteryHealth と共通 export を抽出（7・9） |
+| `MainViewModel` 責務分割 | 実装済み（0.1.029、main 統合済み、2026-11-27 画面確認済み） | `refactor/mainviewmodel-split` で Analytics・History・Settings・BatteryHealth と共通 export を抽出（#7・#9、Merge `56622de`） |
 | ReadyToRun | 検証済み・不採用 | 比較用の publish profile と計測手順を保持。通常のビルド・起動方式では無効（8） |
 | `docs/ui_responsiveness_optimization/task.md` の未チェック 2 件 | 管理上の古い記載 | 「git commit」は `72c6e85` として実施・マージ済み。「`TASK.md` 末尾への完了報告」はコード施策ではなく、ルート `TASK.md` 自体が後続コミットで削除済み。実装バックログにはしない |
 
@@ -252,7 +258,7 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 
 ## 7. `MainViewModel` の責務分割（実装済み、0.1.029）
 
-2026-11-20: `refactor/mainviewmodel-split` で段階1〜4を実装。main への統合と最終画面確認は別途行う。
+`refactor/mainviewmodel-split` で段階1〜4を実装し、0.1.029 として main に統合した（Merge `56622de`）。2026-11-27 に最終画面確認を実施した。
 
 - **対象領域**: アーキテクチャ
 - **出典**: `docs/architecture_and_ux_improvements/implementation_plan.md`「1-6. MainViewModel の責務分割・リファクタリング」
@@ -260,7 +266,15 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 - **所有権**: MainViewModel は 3,104 行から 1,175 行へ縮小し、engine lifecycle・snapshot 配布・共通状態と監視表示の projection を担当する。store/save/effects は constructor で注入。履歴・Analytics の CTS は要求自身が finally で Dispose し、置換と終了時は Cancel する。
 - **互換性の判断**: SettingsDraft は採用しない。言語・テーマ・自動起動・通知・料金など既存の即時反映を維持し、保存失敗時も編集内容を保持する。共有 config の形式と編集方式を維持し、保存成功後に engine へ反映する。健全性の警告しきい値は BatteryHealth 側に置き、Settings の保存処理が検証・保存する。
 - **検証**: Core.Tests から実 VM をソースリンクし、合成 SQLite と WPF 非依存 adapter で選択保持・日英切替・取得条件・latest-wins・保存失敗・公式記録と補完・24時間件数・基準と購入日・Dispose を検証。XAML の nested binding と日英キーを照合。全 130/130 件、Debug 警告0件。
-- **残る確認**: Release の実画面、言語/テーマとタブ選択保持、再表示、通知、DataGrid のスクロールは最終統合前に一度だけ確認する。タブ単位の View 分割は今回の対象外。
+- **対象外**: タブ単位の View 分割は今回の対象外。
+
+### 2026-11-27 最終画面確認（Release 0.1.031、`d888c34` と同じコード）
+
+- 起動後 60 秒以上動作し、8 タブすべてに空欄や欠落したキーはなかった。Release の `error.log` に新しい例外はなかった。
+- 言語切替（日→英→日）で表示と選択（History の期間、Analytics の指標と期間、テーマ）を保持した。テーマ切替（ライト→システム設定）でも表示の崩れはなく、選択を保持した。
+- 最小化してトレイに格納したあと、単一インスタンスの再表示メッセージでウィンドウを再表示し、表示と選択を保持した。トレイアイコンのクリックによる再表示は未確認。
+- 電力量レポートの DataGrid で日次 30 日と月次 12 か月を表示し、いずれもスクロールできた。
+- 通知テストのボタンは押せてエラーはなかった。トーストの表示は目視未確認。
 
 ## 8. ReadyToRun 発行設定の検証（検証済み・不採用）
 
@@ -334,9 +348,21 @@ R2R 確認はスクラッチの `Inspector/Program.cs` で `PEReader.PEHeaders.C
 - **対象領域**: UI
 - **出典**: `docs/performance/ui_responsiveness_analysis.md`「2.3 DataGrid / Chart 再描画コスト」、`docs/ui_responsiveness_optimization/implementation_plan.md`「2.2 MainViewModel」
 - **実装**: `refactor/mainviewmodel-split` の段階3で `HistoryViewModel.EnergyReports` を `IReadOnlyList<EnergyReportItem>` とし、同値時は同じ参照を維持して無通知、変更時は結果リストの参照を1回差し替えて PropertyChanged を1回発行する。Clear/Add による行ごとの再通知を廃止した。日次30日・月次12か月の query 条件は維持。
-- **選択・スクロール**: 表は読み取り専用で選択の binding や選択依存操作がなく、旧 Clear/Add も変更時に全行を削除していたため、period start による行 reconcile は不要と判断した。同値時は参照を維持する。変更時の選択・スクロール維持は新たに保証せず、最終画面確認で実表示を確認する。
-- **検証**: 同値時無通知、変更時1通知、30行/月次12行、日英切替で同値参照を維持することをソースリンクした VM で検証。Debug 警告0件、全130/130件。UI計測・実画面は未実施。
-- **状態**: 実装済み、main 統合・最終画面確認待ち。
+- **選択・スクロール**: 表は読み取り専用で選択の binding や選択依存操作がなく、旧 Clear/Add も変更時に全行を削除していたため、period start による行 reconcile は不要と判断した。同値時は参照を維持する。変更時の選択・スクロール維持は従来どおり保証しない。
+- **検証**: 同値時無通知、変更時1通知、30行/月次12行、日英切替で同値参照を維持することをソースリンクした VM で検証。Debug 警告0件、全130/130件。2026-11-27 に日次 30 日と月次 12 か月の表示・スクロールを確認した（#7）。
+- **状態**: 実装済み（0.1.029、main 統合済み、Merge `56622de`、2026-11-27 画面確認済み）。
+
+## 10. 英語切替後の UI Automation のタブ内容と見出し名（未着手）
+
+- 対象領域は UI・アクセシビリティ。
+- 英語に切り替えると、UI Automation ではタブの見出しだけが見え、タブの中身が見えなくなる。日本語に戻すと中身が再び見える。タブ見出しの UIA 名は `System.Windows.Controls.TabItem Header: Content:` になっている。スクリーンリーダーなどの支援技術に影響する。
+- `fix/uia-tabs-and-language-refresh` で対応中。
+
+## 11. 言語切替後の History の凡例・要約の更新遅延（未着手）
+
+- 対象領域は UI・多言語。
+- 言語切替後、History のグラフの凡例と要約が 10〜20 秒ほど元の言語のまま残り、次の更新で切り替わる。
+- `fix/uia-tabs-and-language-refresh` で対応中。
 
 ## 実装フェーズの分割案
 
