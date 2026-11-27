@@ -22,8 +22,8 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 | 7 | MainViewModel の責務分割 | ✅ 実装済み（0.1.029、main 統合済み、2026-11-27 画面確認済み） | `refactor/mainviewmodel-split`、Merge `56622de` |
 | 8 | ReadyToRun 発行設定の検証 | 検証済み・不採用 | 下記 #8 |
 | 9 | 電力量レポート DataGrid の更新通知 | ✅ 実装済み（0.1.029、main 統合済み、2026-11-27 画面確認済み） | `refactor/mainviewmodel-split`、Merge `56622de` |
-| 10 | 英語切替後の UI Automation のタブ内容と見出し名 | 未着手（`fix/uia-tabs-and-language-refresh` で対応中） | 下記 #10 |
-| 11 | 言語切替後の History の凡例・要約の更新遅延 | 未着手（`fix/uia-tabs-and-language-refresh` で対応中） | 下記 #11 |
+| 10 | 英語切替後の UI Automation のタブ内容と見出し名 | ✅ 実装済み（0.1.032） | `fix/uia-tabs-and-language-refresh`、Merge `94fc09f` |
+| 11 | 言語切替後の History の凡例・要約の更新遅延 | ✅ 実装済み（0.1.032） | `fix/uia-tabs-and-language-refresh`、Merge `94fc09f` |
 
 ### 固定日本語の表示修正（実装済み、0.1.026）
 
@@ -35,7 +35,7 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 
 ### その他の実装済み改修（2026-09-17 以降）
 
-`git log --first-parent --oneline 80044e9..d888c34` と `git log --merges --first-parent` で履歴を確認した。0.1.016 までの改修と、#5・#6・#7・#9 を含む 0.1.017〜0.1.031 のリリース履歴を以下にまとめる。
+`git log --first-parent --oneline 80044e9..94fc09f` と `git log --merges --first-parent` で履歴を確認した。0.1.016 までの改修と、#5・#6・#7・#9・#10・#11 を含む 0.1.017〜0.1.032 のリリース履歴を以下にまとめる。
 
 | 種別 | 内容 | 関連コミット |
 |---|---|---|
@@ -60,6 +60,7 @@ Orca オーケストレーション（設計: Codex `gpt-5.6-sol` / 実装: Anti
 | refactor（0.1.029、#7・#9） | MainViewModel の責務分割と電力量レポート DataGrid の差分更新 | `refactor/mainviewmodel-split`、Merge `56622de` |
 | fix(ui)（0.1.030） | Analytics の日英の説明文を指標・期間の操作欄の左側で折り返し、狭いウィンドウでも読めるように修正 | `fix/analytics-description-wrap`、Merge `4a8e225` |
 | fix(ui)（0.1.031） | Analytics の Sample Minutes の英語表記を短縮し、日英のツールチップで 24 時間換算の日数の求め方を説明。ツールチップの配色をテーマに合わせ、長文を折り返し、ミニモニターのボタンも日英に対応 | `fix/analytics-sample-minutes-wrap`、Merge `d888c34` |
+| fix(ui)（0.1.032、#10・#11） | 左ナビゲーションの 8 タブの UIA 名を表示言語に対応させ、言語切替時は履歴のグラフと要約を取得済みのデータから即時更新。非表示中に切り替えた場合は、次に履歴・ダッシュボード・分析を表示したときに間引かず再取得。再取得の遅延・失敗や日英の連続切替を合成データで検証 | `fix/uia-tabs-and-language-refresh`、Merge `94fc09f` |
 
 #5 は 0.1.018、#6 は 0.1.017 で実装済み。
 
@@ -352,17 +353,18 @@ R2R 確認はスクラッチの `Inspector/Program.cs` で `PEReader.PEHeaders.C
 - **検証**: 同値時無通知、変更時1通知、30行/月次12行、日英切替で同値参照を維持することをソースリンクした VM で検証。Debug 警告0件、全130/130件。2026-11-27 に日次 30 日と月次 12 か月の表示・スクロールを確認した（#7）。
 - **状態**: 実装済み（0.1.029、main 統合済み、Merge `56622de`、2026-11-27 画面確認済み）。
 
-## 10. 英語切替後の UI Automation のタブ内容と見出し名（未着手）
+## 10. 英語切替後の UI Automation のタブ内容と見出し名（実装済み、0.1.032）
 
 - 対象領域は UI・アクセシビリティ。
-- 英語に切り替えると、UI Automation ではタブの見出しだけが見え、タブの中身が見えなくなる。日本語に戻すと中身が再び見える。タブ見出しの UIA 名は `System.Windows.Controls.TabItem Header: Content:` になっている。スクリーンリーダーなどの支援技術に影響する。
-- `fix/uia-tabs-and-language-refresh` で対応中。
+- タブの見出しが `StackPanel` だったため、UIA 名には `TabItem.ToString()` が返す WPF の UI カルチャに応じた文字列が使われていた。左ナビゲーションの 8 タブに `AutomationProperties.Name` を `DynamicResource` で設定し、表示中の言語の見出しと同じ名前を返すようにした。
+- 2026-11-27 に Release 0.1.032 の実画面を PowerShell の `System.Windows.Automation` で調べたところ、選択中のタブ配下の要素数は ControlView・RawView とも日英でほぼ同じだった。History は ControlView が 321 件、RawView が 425 件で、いずれも日英で同数だった。中身の欠落を確認できたのは `orca computer` で英語表示時のアプリ状態を取得した場合に限られたため、確認に使ったクライアント側の現象と判断した。
 
-## 11. 言語切替後の History の凡例・要約の更新遅延（未着手）
+## 11. 言語切替後の History の凡例・要約の更新遅延（実装済み、0.1.032）
 
 - 対象領域は UI・多言語。
-- 言語切替後、History のグラフの凡例と要約が 10〜20 秒ほど元の言語のまま残り、次の更新で切り替わる。
-- `fix/uia-tabs-and-language-refresh` で対応中。
+- 言語は設定タブで切り替えるため、その時点で非表示の History と Analytics は再取得されなかった。切り替え後にタブへ戻っても、5 秒の間引きと 10 秒の定期更新の影響で、旧言語の表示が残っていた。
+- History は保持している取得結果を使い、グラフの凡例・基準線・イベント名と、期間・停電・電圧の要約をすぐに作り直すようにした。再取得は表示中なら 1 回、非表示中に言語を変えた場合は次に表示したときに 5 秒の間引きを適用せず 1 回行う。Analytics も、非表示中の言語切替後に初めて表示した時点で間引かずに再取得する。
+- 2026-11-27 の Release 0.1.032 実画面確認では、言語を切り替えて履歴に戻ると、日→英・英→日の両方で約 1.3〜1.4 秒で要約が新しい言語になった。
 
 ## 実装フェーズの分割案
 
