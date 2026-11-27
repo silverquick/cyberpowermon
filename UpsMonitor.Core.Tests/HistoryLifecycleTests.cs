@@ -189,7 +189,15 @@ internal static class HistoryLifecycleTests
         var errors = new List<Exception>();
         var queries = Queries() with
         {
-            History = (_, from, to, _, _) => Task.FromResult(Result(from, to, ++generation)),
+            // 世代ごとに日英で名前が変わるイベントを持たせ、グラフと状態タイムラインのどちらの世代かをラベルで区別する。
+            History = (_, from, to, _, _) =>
+            {
+                var type = ++generation == 1 ? UpsEventType.PowerLost : UpsEventType.PowerRestored;
+                return Task.FromResult(Result(from, to, generation) with
+                {
+                    Events = [new UpsEvent(from.AddMinutes(1), type, "synthetic", UpsPowerState.Online, UpsPowerState.OnBattery)],
+                });
+            },
             Trouble = (_, _, _, _, _, _) => generation == 1
                 ? Task.FromResult(new PowerTroubleSummary { TotalOutages = 1, TroubleEvents = [] })
                 : Task.FromException<PowerTroubleSummary>(new IOException("synthetic trouble failure")),
@@ -206,11 +214,16 @@ internal static class HistoryLifecycleTests
             await vm.RefreshHistoryAsync();
             Check(errors.Count == 1 && vm.VoltageHistory!.From == firstFrom.AddMinutes(1) && vm.StateHistory!.From == firstFrom &&
                 vm.TroubleSummary!.TotalOutages == 1, "partial failure: charts are new, timeline and trouble stay from the first fetch");
+            Check(vm.VoltageHistory!.Events[0].DisplayName == "Power restored" && vm.StateHistory!.Events[0].DisplayName == "Power lost",
+                "english event labels of each generation");
 
             LocalizationManager.Language = "ja-JP"; vm.RefreshLanguage(refresh: false);
             Check(vm.VoltageHistory!.From == firstFrom.AddMinutes(1) && vm.VoltageHistory.Series[0].DisplayName == "入力電圧" &&
                 vm.PeriodVoltageSummaryText.Contains("Min 2V") && vm.StateHistory!.From == firstFrom &&
                 vm.TroubleSummaryText.StartsWith("1 回 "), "relocalizing keeps each displayed generation");
+            Check(vm.VoltageHistory.Events[0].DisplayName == LocalizationManager.Get("EventPowerRestored") &&
+                vm.StateHistory.Events[0].DisplayName == "停電" && vm.StateHistory.Events.Count == 1,
+                "chart and state timeline event labels are relocalized from their own generation");
         }
         finally { LocalizationManager.Language = language; }
     }
