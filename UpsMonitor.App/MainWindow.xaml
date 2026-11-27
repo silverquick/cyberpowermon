@@ -303,7 +303,7 @@
         </Border>
 
         <TabControl Grid.Row="1" Style="{StaticResource MainNavigationStyle}" ItemContainerStyle="{StaticResource NavItemStyle}" SelectedIndex="{Binding SelectedNavigationIndex, Mode=TwoWay}">
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Dashboard}">
                 <TabItem.Header>
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" />
@@ -468,7 +468,7 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource History}">
                 <TabItem.Header>
                     <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE9D2;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /><TextBlock Text="{DynamicResource History}" Margin="13,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /></StackPanel>
                 </TabItem.Header>
@@ -754,7 +754,7 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Ups}">
                 <TabItem.Header>
                     <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7E8;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /><TextBlock Text="{DynamicResource Ups}" Margin="13,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /></StackPanel>
                 </TabItem.Header>
@@ -849,7 +849,7 @@
                 </Grid>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Analytics}">
                 <TabItem.Header>
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" />
@@ -934,7 +934,7 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Devices}">
                 <TabItem.Header><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE770;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /><TextBlock Text="{DynamicResource Devices}" Margin="13,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /></StackPanel></TabItem.Header>
                 <StackPanel Margin="28,25">
                     <TextBlock Text="{DynamicResource Devices}" Style="{StaticResource PageTitleStyle}" /><TextBlock Text="{DynamicResource DevicesSubtitle}" Foreground="{DynamicResource MutedTextBrush}" Margin="0,4,0,18" />
@@ -949,7 +949,7 @@
                 </StackPanel>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Actions}">
                 <TabItem.Header><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7E8;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /><TextBlock Text="{DynamicResource Actions}" Margin="13,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /></StackPanel></TabItem.Header>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="28,25,28,34">
@@ -971,7 +971,7 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Logs}">
                 <TabItem.Header><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /><TextBlock Text="{DynamicResource Logs}" Margin="13,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /></StackPanel></TabItem.Header>
                 <Grid Margin="28,25,28,28">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
@@ -1021,7 +1021,7 @@
                 </Grid>
             </TabItem>
 
-            <TabItem>
+            <TabItem AutomationProperties.Name="{DynamicResource Settings}">
                 <TabItem.Header><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons" FontSize="17" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /><TextBlock Text="{DynamicResource Settings}" Margin="13,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}" /></StackPanel></TabItem.Header>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="28,25,28,34">

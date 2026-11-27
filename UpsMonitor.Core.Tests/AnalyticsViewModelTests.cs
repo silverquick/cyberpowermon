@@ -38,6 +38,10 @@ internal static class AnalyticsViewModelTests
         Check(requests.Count == 2, "visible again at five seconds queries");
         vm.RefreshLanguage();
         Check(requests.Count == 3, "active language refresh bypasses throttle");
+        vm.SetActive(false); vm.RefreshLanguage(refresh: false); now = now.AddSeconds(1); vm.SetActive(true);
+        Check(requests.Count == 4, "hidden language switch reloads on return within five seconds");
+        vm.SetActive(false); now = now.AddSeconds(1); vm.SetActive(true);
+        Check(requests.Count == 4, "throttle applies again after the language reload");
         foreach (var metric in vm.AnalyticsMetricOptions)
         {
             vm.SelectedAnalyticsMetric = metric;
