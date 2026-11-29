@@ -111,6 +111,8 @@ var tests = new (string Name, Action Run)[]
     ("Event sinks combine both failures with localized destination names", EventSinkTests.BothSinksFail),
     ("Event sinks propagate requested cancellation", EventSinkTests.RequestedCancellation),
     ("Event sinks isolate an unexpected cancellation", EventSinkTests.UnexpectedCancellation),
+    ("Event sink failures during shutdown do not raise a monitor error", EventSinkTests.ShutdownSuppressesSinkFailure),
+    ("Unknown event sink uses a localized storage name", EventSinkTests.UnknownSinkName),
     ("Navigation tab refresh routing rules", NavigationTabRefreshRoutingRules),
     ("Navigation refresh on tab selection", NavigationRefreshOnTabSelection),
     ("Navigation refresh on visibility change", NavigationRefreshOnVisibilityChange),

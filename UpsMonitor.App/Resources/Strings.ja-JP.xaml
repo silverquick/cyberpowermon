@@ -36,6 +36,7 @@
     <sys:String x:Key="EventStorageError">UPSイベントの保存エラー</sys:String>
     <sys:String x:Key="EventStorageErrorDetailFormat">{0}：{1}</sys:String>
     <sys:String x:Key="EventFileLog">日別イベントログ</sys:String>
+    <sys:String x:Key="EventStorageDestination">保存先</sys:String>
     <sys:String x:Key="SensorUnsupported">接続中の UPS は非対応です</sys:String>
     <sys:String x:Key="SensorUnsupportedDetail">この UPS の USB インターフェースでは提供されていません</sys:String>
     <sys:String x:Key="HistoryRange1Hour">過去1時間</sys:String>

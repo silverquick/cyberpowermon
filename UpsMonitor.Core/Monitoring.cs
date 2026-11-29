@@ -235,6 +235,11 @@ public sealed class UpsMonitorEngine : IAsyncDisposable
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 MonitorError?.Invoke(exception);
             }
         }

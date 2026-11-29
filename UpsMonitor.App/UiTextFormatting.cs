@@ -25,11 +25,12 @@ internal static class UiTextFormatting
     {
         var details = exception.Failures.Select(failure =>
         {
-            var destination = failure.SinkType == typeof(FileUpsEventSink)
-                ? LocalizationManager.Get("EventFileLog")
+            var destinationKey = failure.SinkType == typeof(FileUpsEventSink)
+                ? "EventFileLog"
                 : failure.SinkType == typeof(SqliteTelemetryStore)
-                    ? LocalizationManager.Get("LocalHistoryStorage")
-                    : failure.SinkType.Name;
+                    ? "LocalHistoryStorage"
+                    : "EventStorageDestination";
+            var destination = LocalizationManager.Get(destinationKey);
             return LocalizationManager.Format("EventStorageErrorDetailFormat", destination, failure.Error.Message);
         });
 

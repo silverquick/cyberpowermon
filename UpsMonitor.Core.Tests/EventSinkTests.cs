@@ -116,27 +116,41 @@ internal static class EventSinkTests
         Check(failure.InnerExceptions.SequenceEqual(failure.Failures.Select(item => item.Error)),
             "Expected the aggregate to include both original exceptions.");
 
+        CheckLocalizedError(failure,
+            [$"日別イベントログ：{failure.InnerExceptions[0].Message}", $"ローカル履歴DB：{failure.InnerExceptions[1].Message}"],
+            [$"Daily event log: {failure.InnerExceptions[0].Message}", $"Local history database: {failure.InnerExceptions[1].Message}"]);
+    });
+
+    public static void UnknownSinkName() => VerifyUnknownSinkNameAsync().GetAwaiter().GetResult();
+
+    private static async Task VerifyUnknownSinkNameAsync()
+    {
+        var error = new IOException("Synthetic storage failure");
+        var sink = new CompositeUpsEventSink(new DelegateSink((_, _) => Task.FromException(error)));
+        var failure = await ExpectException<UpsEventSinkWriteException>(() => sink.WriteAsync(PowerLost, default));
+
+        CheckLocalizedError(failure, [$"保存先：{error.Message}"], [$"Storage: {error.Message}"]);
+    }
+
+    private static void CheckLocalizedError(UpsEventSinkWriteException failure, string[] japaneseDetails, string[] englishDetails)
+    {
         var originalLanguage = LocalizationManager.Language;
         try
         {
             LocalizationManager.Language = "ja-JP";
-            Check(UiTextFormatting.EventStorageError(failure) == string.Join(Environment.NewLine,
-                "UPSイベントの保存エラー",
-                $"日別イベントログ：{failure.InnerExceptions[0].Message}",
-                $"ローカル履歴DB：{failure.InnerExceptions[1].Message}"),
-                "Expected both failure destinations and details in Japanese.");
+            var japanese = UiTextFormatting.EventStorageError(failure);
+            Check(japanese == string.Join(Environment.NewLine, ["UPSイベントの保存エラー", ..japaneseDetails]),
+                $"Unexpected Japanese error: {japanese}");
             LocalizationManager.Language = "en-US";
-            Check(UiTextFormatting.EventStorageError(failure) == string.Join(Environment.NewLine,
-                "UPS event storage error",
-                $"Daily event log: {failure.InnerExceptions[0].Message}",
-                $"Local history database: {failure.InnerExceptions[1].Message}"),
-                "Expected both failure destinations and details in English.");
+            var english = UiTextFormatting.EventStorageError(failure);
+            Check(english == string.Join(Environment.NewLine, ["UPS event storage error", ..englishDetails]),
+                $"Unexpected English error: {english}");
         }
         finally
         {
             LocalizationManager.Language = originalLanguage;
         }
-    });
+    }
 
     public static void RequestedCancellation() => VerifyCancellationAsync().GetAwaiter().GetResult();
 
@@ -169,6 +183,31 @@ internal static class EventSinkTests
         var exception = await ExpectException<UpsEventSinkWriteException>(() => sink.WriteAsync(PowerLost, default));
         Check(exception.InnerExceptions.SequenceEqual([cancelled]), "Expected the unexpected cancellation to be reported.");
         Check(saved.SequenceEqual([PowerLost]), "Expected the next sink to save the event.");
+    }
+
+    public static void ShutdownSuppressesSinkFailure() => VerifyShutdownSuppressesSinkFailureAsync().GetAwaiter().GetResult();
+
+    private static async Task VerifyShutdownSuppressesSinkFailureAsync()
+    {
+        var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failing = new DelegateSink(async (_, token) =>
+        {
+            var stopRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = token.Register(() => stopRequested.TrySetResult());
+            writeStarted.TrySetResult();
+            await stopRequested.Task;
+            throw new IOException("Synthetic shutdown storage failure");
+        });
+        var sink = new CompositeUpsEventSink(failing);
+        await using var engine = new UpsMonitorEngine(new TestAlertUpsProvider(), sink, 250, TimeSpan.FromMinutes(2));
+        var errors = new List<Exception>();
+        engine.MonitorError += errors.Add;
+
+        engine.Start();
+        await writeStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Check(errors.Count == 0, $"Expected no monitor error during shutdown. Received {errors.Count}.");
     }
 
     private static async Task<TException> ExpectException<TException>(Func<Task> action) where TException : Exception
