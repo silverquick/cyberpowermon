@@ -209,6 +209,14 @@ internal static class ObservedEnergyTests
         Equal(1, single.CumulativeEnergyKwh.Count);
         Equal(from, single.CumulativeEnergyKwh[0].Timestamp);
         Near(60 * KwhPerWattMinute, single.Summary!.TotalEnergyKwh, 1e-12);
+
+        // tick 単位の端数を持つ from（12:00:20.0000001）でも、点の時刻は元の from を下回らない（ミリ秒へ丸めた値にならない）。
+        var fractionalFrom = week.AddSeconds(20).AddTicks(1);
+        var fractional = await store.QueryHistoryAsync(DeviceId, fractionalFrom, week.AddMinutes(1), AllMetrics);
+        Equal(1, fractional.CumulativeEnergyKwh.Count);
+        Equal(fractionalFrom, fractional.CumulativeEnergyKwh[0].Timestamp);
+        Check(fractional.CumulativeEnergyKwh[0].Timestamp >= fractionalFrom, "fractional from is not undercut");
+        await AssertConsistent(store, fractionalFrom, Anchor.AddTicks(-1), 41 * 60 * KwhPerWattMinute, "week range with sub-millisecond ends");
     }).GetAwaiter().GetResult();
 
     public static void OtherDevicesAndInvalidRowsAreExcluded() => WithStore(async store =>

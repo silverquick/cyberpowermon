@@ -21,13 +21,16 @@ internal static class UiTextFormatting
     /// <summary>
     /// kWh や kg-CO₂ など小さくなりうる量の表示。1 未満は 3 桁、1 以上は 2 桁まで。
     /// 0 でない値が 0.000 と表示されないよう、0.0005 未満は「&lt;0.001」にする。日英で同じ書式。
+    /// 小数点は現在のカルチャーに従い、「&lt;0.001」の閾値も同じカルチャーで書式化する（de-DE なら &lt;0,001）。
     /// </summary>
-    internal static string Amount(double value) => value switch
+    internal static string Amount(double value) => Amount(value, System.Globalization.CultureInfo.CurrentCulture);
+
+    internal static string Amount(double value, System.Globalization.CultureInfo culture) => value switch
     {
-        >= 1 => value.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture),
+        >= 1 => value.ToString("0.##", culture),
         <= 0 => "0",
-        < 0.0005 => "<0.001",
-        _ => value.ToString("0.000", System.Globalization.CultureInfo.CurrentCulture),
+        < 0.0005 => "<" + 0.001.ToString("0.000", culture),
+        _ => value.ToString("0.000", culture),
     };
 
     internal static string EstimatedCost(double cost) => LocalizationManager.Format("EstimatedCostFormat", cost);

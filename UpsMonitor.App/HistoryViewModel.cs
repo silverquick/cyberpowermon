@@ -578,6 +578,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", history.CumulativeEnergyKwh, IsStep: true)],
             Events = markers,
             ValueFormat = "0.####",
+            TooltipValueFormatter = UiTextFormatting.Amount,
         };
     }
 

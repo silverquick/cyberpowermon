@@ -371,10 +371,11 @@ public sealed class TimeSeriesChart : FrameworkElement
         var lines = new List<(Brush Color, string Text)>();
         foreach (var series in data.Series)
         {
-            var point = FindClosestPoint(series.Points, timestamp);
+            var point = HistoryChartLookup.Find(series, timestamp);
             if (point is not null)
             {
-                var valueStr = $"{point.Average.ToString(data.ValueFormat, CultureInfo.CurrentCulture)}{(string.IsNullOrEmpty(Unit) ? string.Empty : $" {Unit}")}";
+                var valueText = data.TooltipValueFormatter?.Invoke(point.Average) ?? point.Average.ToString(data.ValueFormat, CultureInfo.CurrentCulture);
+                var valueStr = $"{valueText}{(string.IsNullOrEmpty(Unit) ? string.Empty : $" {Unit}")}";
                 lines.Add((ParseBrush(series.Color), $"{series.DisplayName}: {valueStr}"));
             }
         }
@@ -415,28 +416,6 @@ public sealed class TimeSeriesChart : FrameworkElement
             drawingContext.DrawText(item.Text, new(boxX + 22, currentY));
             currentY += lineHeight;
         }
-    }
-
-    private static TelemetryHistoryPoint? FindClosestPoint(IReadOnlyList<TelemetryHistoryPoint> points, DateTimeOffset target)
-    {
-        if (points.Count == 0) return null;
-        if (points.Count == 1) return points[0];
-
-        int low = 0, high = points.Count - 1;
-        while (low <= high)
-        {
-            int mid = low + (high - low) / 2;
-            if (points[mid].Timestamp == target) return points[mid];
-            if (points[mid].Timestamp < target) low = mid + 1;
-            else high = mid - 1;
-        }
-
-        if (low >= points.Count) return points[points.Count - 1];
-        if (high < 0) return points[0];
-
-        var diffLow = Math.Abs((points[low].Timestamp - target).Ticks);
-        var diffHigh = Math.Abs((points[high].Timestamp - target).Ticks);
-        return diffLow < diffHigh ? points[low] : points[high];
     }
 
     private static readonly Pen CursorPen = CreateFrozenPen(new SolidColorBrush(Color.FromArgb(160, 148, 163, 184)), 1, DashStyles.Dash);

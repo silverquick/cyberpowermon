@@ -131,8 +131,8 @@ public sealed partial class SqliteTelemetryStore
             ? await QueryObservedEnergyAsync(
                 connection,
                 deviceId,
-                fromMilliseconds,
-                toMilliseconds,
+                from,
+                to,
                 bucketMilliseconds,
                 cancellationToken).ConfigureAwait(false)
             : ObservedEnergy.None;
@@ -694,8 +694,8 @@ public sealed partial class SqliteTelemetryStore
     private static async Task<ObservedEnergy> QueryObservedEnergyAsync(
         SqliteConnection connection,
         string deviceId,
-        long fromMilliseconds,
-        long toMilliseconds,
+        DateTimeOffset from,
+        DateTimeOffset to,
         long displayBucketMilliseconds,
         CancellationToken cancellationToken)
     {
@@ -706,7 +706,12 @@ public sealed partial class SqliteTelemetryStore
             WHERE {ObservedBucketPredicateSql}
             ORDER BY bucket_utc_ms;
             """;
-        AddObservedBucketParameters(command, deviceId, fromMilliseconds, toMilliseconds);
+        // SQL のパラメーターは分の区切りに揃えるが、点の時刻は元の From・To（tick 単位の端数を含む）にクランプする。
+        AddObservedBucketParameters(
+            command,
+            deviceId,
+            from.ToUniversalTime().ToUnixTimeMilliseconds(),
+            to.ToUniversalTime().ToUnixTimeMilliseconds());
 
         var points = new List<TelemetryHistoryPoint>();
         var accumulatedKwh = 0.0;
@@ -719,8 +724,9 @@ public sealed partial class SqliteTelemetryStore
             accumulatedKwh += reader.GetDouble(1);
             var minuteMilliseconds = reader.GetInt64(0);
             var displayBucket = minuteMilliseconds / displayBucketMilliseconds;
+            var minuteTime = FromMilliseconds(minuteMilliseconds);
             var point = new TelemetryHistoryPoint(
-                FromMilliseconds(Math.Clamp(minuteMilliseconds, fromMilliseconds, toMilliseconds)),
+                minuteTime < from ? from : minuteTime > to ? to : minuteTime,
                 accumulatedKwh,
                 accumulatedKwh,
                 accumulatedKwh,

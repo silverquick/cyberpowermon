@@ -390,6 +390,21 @@ internal static class HistoryLifecycleTests
         Check(vm.EnergyHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 0.02, 0.05 }), "energy chart shows the observed cumulative series, not a re-integration of downsampled power");
         Check(vm.EnergyHistory.Series.Single().IsStep && vm.EnergyHistory.ValueFormat == "0.####", "cumulative energy is a step series with fine value format");
         Check(vm.PowerHistory!.Series.All(x => !x.IsStep) && vm.VoltageHistory!.Series.All(x => !x.IsStep), "other charts keep line drawing");
+        // ツールチップ: 階段（累積）は 12 時と 18 時の観測の間の 16 時で、18 時ではなく 12 時の値を指す。他の系列は最近傍のまま。
+        var noon = Now.Date.AddHours(12); var noonTime = new DateTimeOffset(noon, Now.Offset);
+        var stepSeries = new HistoryChartSeries("e", "#000000", [Point(noonTime, 0.02), Point(noonTime.AddHours(6), 0.05)], IsStep: true);
+        var lineSeries = stepSeries with { IsStep = false };
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddHours(4))!.Average == 0.02, "step tooltip uses the point at or before the cursor");
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddHours(6))!.Average == 0.05 && HistoryChartLookup.Find(stepSeries, noonTime)!.Average == 0.02, "step tooltip includes the same instant");
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddHours(5))!.Average == 0.02 && HistoryChartLookup.Find(stepSeries, noonTime.AddHours(24))!.Average == 0.05, "step tooltip holds the last value");
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddTicks(-1)) is null, "step tooltip has no value before the first point");
+        Check(HistoryChartLookup.Find(lineSeries, noonTime.AddHours(1))!.Average == 0.02 && HistoryChartLookup.Find(lineSeries, noonTime.AddHours(4))!.Average == 0.05, "line series keeps nearest-point tooltip");
+        // 1 W を 1 分観測した約 0.0000167 kWh は、ツールチップで 0 にならない。
+        Check(vm.EnergyHistory.TooltipValueFormatter!(1.0 / 60000.0) == "<0.001" && vm.EnergyHistory.TooltipValueFormatter(0.002) == "0.002", "tooltip keeps tiny positive energy visible");
+        // 閾値の「<0.001」も同じカルチャーで書式化する。
+        var german = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+        Check(UiTextFormatting.Amount(0.0004, german) == "<0,001" && UiTextFormatting.Amount(0.002, german) == "0,002" && UiTextFormatting.Amount(1.234, german) == "1,23", "amount threshold uses the same culture");
+        Check(UiTextFormatting.Amount(0.0004, System.Globalization.CultureInfo.InvariantCulture) == "<0.001", "invariant threshold");
         // 小さな電力量は 0 と表示しない（日英で同じ書式）。
         foreach (var lang in new[] { "ja-JP", "en-US" })
         {
