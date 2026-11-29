@@ -33,6 +33,9 @@
     <sys:String x:Key="HistoryStatusFormat">{0:N0} samples in range · {1:N0} all-HID numeric values · {2:N0} events · updated {3}</sys:String>
     <sys:String x:Key="HistoryLoadErrorFormat">Could not load history: {0}</sys:String>
     <sys:String x:Key="HistoryStorageErrorFormat">Local history database error: {0}</sys:String>
+    <sys:String x:Key="EventStorageError">UPS event storage error</sys:String>
+    <sys:String x:Key="EventStorageErrorDetailFormat">{0}: {1}</sys:String>
+    <sys:String x:Key="EventFileLog">Daily event log</sys:String>
     <sys:String x:Key="SensorUnsupported">Unsupported by connected UPS</sys:String>
     <sys:String x:Key="SensorUnsupportedDetail">Not provided over this UPS USB interface</sys:String>
     <sys:String x:Key="HistoryRange1Hour">Last hour</sys:String>

@@ -1,4 +1,5 @@
 using UpsMonitor.Core;
+using UpsMonitor.Infrastructure;
 
 namespace UpsMonitor.App;
 
@@ -19,6 +20,22 @@ internal static class UiTextFormatting
         LocalizationManager.Format("PeriodCostFormat", cost, rate);
 
     internal static string EstimatedCost(double cost) => LocalizationManager.Format("EstimatedCostFormat", cost);
+
+    internal static string EventStorageError(UpsEventSinkWriteException exception)
+    {
+        var details = exception.Failures.Select(failure =>
+        {
+            var destination = failure.SinkType == typeof(FileUpsEventSink)
+                ? LocalizationManager.Get("EventFileLog")
+                : failure.SinkType == typeof(SqliteTelemetryStore)
+                    ? LocalizationManager.Get("LocalHistoryStorage")
+                    : failure.SinkType.Name;
+            return LocalizationManager.Format("EventStorageErrorDetailFormat", destination, failure.Error.Message);
+        });
+
+        return LocalizationManager.Get("EventStorageError") + Environment.NewLine
+            + string.Join(Environment.NewLine, details);
+    }
 
     internal static string TestNotificationTitle(UpsEventSeverity severity) => LocalizationManager.Get(severity switch
     {
