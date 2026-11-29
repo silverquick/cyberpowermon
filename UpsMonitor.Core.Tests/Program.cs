@@ -86,6 +86,10 @@ var tests = new (string Name, Action Run)[]
     ("An observation invokes each shared integration setting at most once", AlertIntegrationRoutes),
     ("Battery alarm commands are suppressed only when AC is present", BatteryAlarmCommandRequiresNoKnownAc),
     ("An initial outage skips the outage command and a later restoration runs its command", ObservedOutageThenRestoreRoutes),
+    ("Power loss enables the command for an ongoing low-battery alarm", ActiveLowBatteryCommandOnPowerLoss),
+    ("Power loss reissues only shutdown imminent when both battery alarms persist", PowerLossReissuesOnlyCriticalBatteryAlarm),
+    ("Power loss across a reconnect reissues an ongoing low-battery alarm", PowerLossAcrossReconnectReissuesActiveBatteryAlarm),
+    ("Power loss does not duplicate a new battery alarm", PowerLossWithNewBatteryAlarmDoesNotRepeatIt),
     ("Invalid charge is rejected, not clamped", InvalidChargeRejected),
     ("Percentage capacities are not physical SOH", PercentageCapacityRejected),
     ("Physical capacity ratio calculates SOH", PhysicalCapacityRatio),
@@ -448,7 +452,8 @@ static void IntermittentSerialUsesHidPath()
 
     var missingSerial = moved with { Device = movedDevice with { DevicePath = "PATH B", SerialNumber = null }, AcPresent = false };
     var events = detector.Observe(missingSerial);
-    Equal(true, events.Select(e => e.Type).SequenceEqual([UpsEventType.UpsReconnected, UpsEventType.PowerLost]));
+    Equal(true, events.Select(e => e.Type).SequenceEqual([
+        UpsEventType.UpsReconnected, UpsEventType.PowerLost, UpsEventType.BatteryLow]));
     _ = detector.Observe(UpsSnapshot.Disconnected(moved.Timestamp));
     var serialReturns = moved with { AcPresent = false };
     HasSingle(detector.Observe(serialReturns), UpsEventType.UpsReconnected);
@@ -470,7 +475,8 @@ static void MissingTelemetryKeepsObservations()
     var online = Snapshot(ac: true, low: true, critical: true, overload: true, runtime: TimeSpan.FromMinutes(2));
     _ = detector.Observe(online);
     Equal(0, detector.Observe(Snapshot()).Count);
-    HasSingle(detector.Observe(online with { AcPresent = false }), UpsEventType.PowerLost);
+    var afterLoss = detector.Observe(online with { AcPresent = false });
+    Equal(true, afterLoss.Select(e => e.Type).SequenceEqual([UpsEventType.PowerLost, UpsEventType.BatteryCritical]));
     Equal(0, detector.Observe(Snapshot()).Count);
     HasSingle(detector.Observe(online), UpsEventType.PowerRestored);
 }
@@ -556,6 +562,69 @@ static void ObservedOutageThenRestoreRoutes()
     var restored = detector.Observe(online);
     HasSingle(restored, UpsEventType.PowerRestored);
     Equal((true, "restored"), routes.Select(restored[0].Type, online));
+}
+
+static void ActiveLowBatteryCommandOnPowerLoss()
+{
+    var configuration = new AppConfiguration();
+    configuration.ExternalCommand.Enabled = true;
+    configuration.ExternalCommand.CommandOnBatteryLow = "battery";
+    var detector = new UpsEventDetector(TimeSpan.FromMinutes(3));
+    var routes = new UpsMonitor.App.UpsEventIntegrationRoutes(configuration);
+    var online = Snapshot(ac: true, low: true);
+    var onBattery = Snapshot(ac: false, low: true);
+
+    var initial = detector.Observe(online);
+    var low = initial.Single(e => e.Type == UpsEventType.BatteryLow);
+    routes.BeginObservation();
+    Equal<string?>(null, routes.Select(low.Type, online).Command);
+
+    var afterLoss = detector.Observe(onBattery);
+    Equal(true, afterLoss.Select(e => e.Type).SequenceEqual([UpsEventType.PowerLost, UpsEventType.BatteryLow]));
+    routes.BeginObservation();
+    Equal("battery", routes.Select(afterLoss[1].Type, onBattery).Command);
+    Equal(0, detector.Observe(onBattery).Count);
+    Equal(0, detector.Observe(Snapshot()).Count);
+    Equal(0, detector.Observe(onBattery).Count);
+
+    HasSingle(detector.Observe(online), UpsEventType.PowerRestored);
+    var nextOutage = detector.Observe(onBattery);
+    Equal(true, nextOutage.Select(e => e.Type).SequenceEqual([UpsEventType.PowerLost, UpsEventType.BatteryLow]));
+}
+
+static void PowerLossReissuesOnlyCriticalBatteryAlarm()
+{
+    var detector = new UpsEventDetector(TimeSpan.FromMinutes(3));
+    var online = Snapshot(ac: true, low: true, critical: true);
+    _ = detector.Observe(online);
+    var afterLoss = detector.Observe(online with { AcPresent = false });
+    Equal(true, afterLoss.Select(e => e.Type).SequenceEqual([UpsEventType.PowerLost, UpsEventType.BatteryCritical]));
+}
+
+static void PowerLossAcrossReconnectReissuesActiveBatteryAlarm()
+{
+    var detector = new UpsEventDetector(TimeSpan.FromMinutes(3));
+    var online = Snapshot(ac: true, low: true);
+    var disconnected = UpsSnapshot.Disconnected(online.Timestamp);
+    _ = detector.Observe(online);
+    HasSingle(detector.Observe(disconnected), UpsEventType.UpsDisconnected);
+    HasSingle(detector.Observe(online), UpsEventType.UpsReconnected);
+    HasSingle(detector.Observe(disconnected), UpsEventType.UpsDisconnected);
+
+    var onBattery = online with { AcPresent = false };
+    var afterLoss = detector.Observe(onBattery);
+    Equal(true, afterLoss.Select(e => e.Type).SequenceEqual([
+        UpsEventType.UpsReconnected, UpsEventType.PowerLost, UpsEventType.BatteryLow]));
+    HasSingle(detector.Observe(disconnected), UpsEventType.UpsDisconnected);
+    HasSingle(detector.Observe(onBattery), UpsEventType.UpsReconnected);
+}
+
+static void PowerLossWithNewBatteryAlarmDoesNotRepeatIt()
+{
+    var detector = new UpsEventDetector(TimeSpan.FromMinutes(3));
+    _ = detector.Observe(Snapshot(ac: true, low: false));
+    var afterLoss = detector.Observe(Snapshot(ac: false, low: true));
+    Equal(true, afterLoss.Select(e => e.Type).SequenceEqual([UpsEventType.PowerLost, UpsEventType.BatteryLow]));
 }
 
 static void InvalidChargeRejected()

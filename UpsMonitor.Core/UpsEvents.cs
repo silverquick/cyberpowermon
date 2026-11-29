@@ -125,6 +125,7 @@ public sealed class UpsEventDetector
                 Add(UpsEventType.UpsReconnected, $"UPS {connection}: {current.Device?.DisplayName ?? "Unknown device"}");
             }
 
+            var acLost = false;
             if (current.AcPresent is { } acPresent)
             {
                 if (acPresent && _lastAc is { Present: false } outage)
@@ -134,6 +135,7 @@ public sealed class UpsEventDetector
                 else if (!acPresent && _lastAc is { Present: true } online)
                 {
                     Add(UpsEventType.PowerLost, "AC power lost", online.State);
+                    acLost = true;
                 }
                 else if (!acPresent && _lastAc is null)
                 {
@@ -143,14 +145,29 @@ public sealed class UpsEventDetector
                 _lastAc = (acPresent, currentState);
             }
 
-            if (BecameActive(current.ShutdownImminent, ref _shutdownImminentActive))
+            var criticalRaised = BecameActive(current.ShutdownImminent, ref _shutdownImminentActive);
+            if (criticalRaised)
             {
                 Add(UpsEventType.BatteryCritical, "UPS reports shutdown imminent");
             }
 
-            if (BecameActive(current.LowBattery, ref _lowBatteryActive))
+            var lowRaised = BecameActive(current.LowBattery, ref _lowBatteryActive);
+            if (lowRaised)
             {
                 Add(UpsEventType.BatteryLow, "Battery is below the remaining capacity limit");
+            }
+
+            // An alarm that was already active on AC may now need the battery command.
+            if (acLost && !criticalRaised && !lowRaised)
+            {
+                if (_shutdownImminentActive)
+                {
+                    Add(UpsEventType.BatteryCritical, "UPS reports shutdown imminent after AC power was lost");
+                }
+                else if (_lowBatteryActive)
+                {
+                    Add(UpsEventType.BatteryLow, "Battery is below the remaining capacity limit after AC power was lost");
+                }
             }
 
             if (BecameActive(current.Overload, ref _overloadActive))
