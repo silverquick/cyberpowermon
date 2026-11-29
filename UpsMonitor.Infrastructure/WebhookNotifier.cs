@@ -204,6 +204,7 @@ public sealed class WebhookNotifier
     private static string GetEventTitle(UpsEventType type) => type switch
     {
         UpsEventType.PowerLost => "Power Loss (AC Outage)",
+        UpsEventType.PowerOutageObserved => "Outage Already in Progress",
         UpsEventType.PowerRestored => "Power Restored",
         UpsEventType.BatteryLow => "Battery Low",
         UpsEventType.BatteryCritical => "Battery Critical / Imminent Shutdown",

@@ -25,6 +25,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private readonly UpsMonitorEngine _engine;
     private readonly AppConfiguration _configuration;
+    private readonly UpsEventIntegrationRoutes _eventIntegrationRoutes;
     private readonly SqliteTelemetryStore? _historyStore;
     private readonly Dispatcher _dispatcher;
     private string _connectionText = string.Empty;
@@ -119,6 +120,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         _engine = engine;
         _configuration = configuration;
+        _eventIntegrationRoutes = new(configuration);
         _historyStore = historyStore;
         ConfigurationFile = paths.ConfigurationFile;
         TelemetryDatabaseFile = paths.TelemetryDatabaseFile;
@@ -338,7 +340,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     }
 
     private void OnSnapshotUpdated(UpsSnapshot snapshot) =>
-        _ = _dispatcher.InvokeAsync(() => ApplySnapshot(snapshot));
+        _ = _dispatcher.InvokeAsync(() =>
+        {
+            _eventIntegrationRoutes.BeginObservation();
+            ApplySnapshot(snapshot);
+        });
 
     private void OnEventDetected(UpsEvent upsEvent) =>
         _ = _dispatcher.InvokeAsync(() =>
@@ -363,40 +369,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 catch { }
             }
 
-            // Webhook 送信
-            if (_configuration.Webhook.Enabled && _lastSnapshot is { } snapshot)
+            if (_lastSnapshot is { } snapshot)
             {
-                var shouldSend = upsEvent.Type switch
-                {
-                    UpsEventType.PowerLost => _configuration.Webhook.NotifyOnPowerLost,
-                    UpsEventType.PowerRestored => _configuration.Webhook.NotifyOnPowerRestored,
-                    UpsEventType.BatteryLow or UpsEventType.BatteryCritical => _configuration.Webhook.NotifyOnBatteryLow,
-                    UpsEventType.OverloadDetected or UpsEventType.HighLoadWarning => _configuration.Webhook.NotifyOnHighLoad,
-                    _ => false,
-                };
-
-                if (shouldSend)
+                var (sendWebhook, command) = _eventIntegrationRoutes.Select(upsEvent.Type);
+                if (sendWebhook)
                 {
                     _ = WebhookNotifier.SendNotificationAsync(_configuration.Webhook.Url, upsEvent, snapshot);
                 }
-            }
 
-            // 外部コマンド実行
-            if (_configuration.ExternalCommand.Enabled && _lastSnapshot is { } cmdSnapshot)
-            {
-                var cmd = upsEvent.Type switch
+                if (!string.IsNullOrWhiteSpace(command))
                 {
-                    UpsEventType.PowerLost => _configuration.ExternalCommand.CommandOnPowerLost,
-                    UpsEventType.PowerRestored => _configuration.ExternalCommand.CommandOnPowerRestored,
-                    UpsEventType.BatteryLow or UpsEventType.BatteryCritical => _configuration.ExternalCommand.CommandOnBatteryLow,
-                    UpsEventType.HighLoadWarning => _configuration.ExternalCommand.CommandOnHighLoad,
-                    UpsEventType.VoltageAbnormal => _configuration.ExternalCommand.CommandOnVoltageAbnormal,
-                    _ => string.Empty,
-                };
-
-                if (!string.IsNullOrWhiteSpace(cmd))
-                {
-                    _ = CommandRunner.RunCommandAsync(cmd, upsEvent, cmdSnapshot);
+                    _ = CommandRunner.RunCommandAsync(command, upsEvent, snapshot);
                 }
             }
         });

@@ -26,10 +26,12 @@ Version 0.1 は監視・状態表示・イベント検出・ローカル履歴�
 - **電源状態・イベント判定**:
   - `Unknown / Online / OnBattery / LowBattery / Critical` の状態判定
   - `PowerLost`、`PowerRestored`、`BatteryLow`、`BatteryCritical`、`RuntimeLow`、`OverloadDetected`、`UpsDisconnected`、`UpsReconnected` イベント
+  - 初めて AC 電源の状態を確認した時点で停電中なら、`PowerOutageObserved`（停電中・初回観測）を記録・通知します。バッテリー低下、シャットダウン間近、過負荷も初回から検出します。同じ UPS の切断や欠測をまたぐ停電・復電は、状態の変化を確認した時刻で記録します
   - カスタムアラート: 高負荷（`HighLoadWarning`）と入力電圧異常（`VoltageAbnormal`）を、しきい値・ヒステリシス付きでイベントとして検出（設定画面で変更）。他のイベントと同じ経路で永続化・Logs・通知・Webhook・外部コマンドへ流れ、任意でシステム音も鳴らせます
 - **Webhook & 外部コマンド連携**（設定画面、既定は無効）:
   - Discord / Slack / 汎用 JSON Webhook へイベントを非同期送信（停電・復電・バッテリー低下・高負荷を選択、テスト送信あり）
   - 停電・復電・バッテリー低下・高負荷・電圧異常ごとに、指定したコマンド／バッチを実行（`{EVENT}` `{BATTERY}` 等のプレースホルダ対応、30秒でタイムアウト）
+  - 停電中の初回観測は停電の Webhook 設定で通知し、停電時コマンドは AC の正常から喪失への変化で実行します。同じ観測で複数の警告が一つの連携設定に該当するときは、その設定を一度だけ実行します
 - **タスクトレイ常駐 & Windows 通知**:
   - Win32 `Shell_NotifyIcon` による軽量なタスクトレイ常駐
   - トレイアイコンのダブルクリックで表示切替、右クリックメニュー（開く / 最小化 / 終了）
