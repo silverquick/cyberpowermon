@@ -342,6 +342,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private void OnSnapshotUpdated(UpsSnapshot snapshot) =>
         _ = _dispatcher.InvokeAsync(() =>
         {
+            // The engine raises SnapshotUpdated before EventDetected. The Dispatcher
+            // processes both callbacks in FIFO order at the same priority.
             _eventIntegrationRoutes.BeginObservation();
             ApplySnapshot(snapshot);
         });
@@ -371,7 +373,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
             if (_lastSnapshot is { } snapshot)
             {
-                var (sendWebhook, command) = _eventIntegrationRoutes.Select(upsEvent.Type);
+                var (sendWebhook, command) = _eventIntegrationRoutes.Select(upsEvent.Type, snapshot);
                 if (sendWebhook)
                 {
                     _ = WebhookNotifier.SendNotificationAsync(_configuration.Webhook.Url, upsEvent, snapshot);

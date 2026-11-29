@@ -14,7 +14,7 @@ internal sealed class UpsEventIntegrationRoutes(AppConfiguration configuration)
         _loadAlarmRouted = false;
     }
 
-    public (bool SendWebhook, string? Command) Select(UpsEventType type)
+    public (bool SendWebhook, string? Command) Select(UpsEventType type, UpsSnapshot snapshot)
     {
         // Both battery events share one Webhook and one command setting. The
         // detector emits the critical event first when both appear together.
@@ -42,7 +42,8 @@ internal sealed class UpsEventIntegrationRoutes(AppConfiguration configuration)
             // An outage command requires a measured change in AC state.
             UpsEventType.PowerLost => external.CommandOnPowerLost,
             UpsEventType.PowerRestored => external.CommandOnPowerRestored,
-            UpsEventType.BatteryCritical or UpsEventType.BatteryLow when firstBatteryAlarm => external.CommandOnBatteryLow,
+            UpsEventType.BatteryCritical or UpsEventType.BatteryLow
+                when firstBatteryAlarm && snapshot.AcPresent is not true => external.CommandOnBatteryLow,
             UpsEventType.HighLoadWarning => external.CommandOnHighLoad,
             UpsEventType.VoltageAbnormal => external.CommandOnVoltageAbnormal,
             _ => null,

@@ -100,9 +100,15 @@ public sealed class UpsEventDetector
             // Start fresh when the device changes. A disconnected or incomplete sample
             // cannot establish that power was restored or that an alarm cleared.
             var deviceChanged = !IsSameDevice(_lastDevice, current.Device);
-            if (deviceChanged)
+            // Keep the latest path for a known device, and retain its serial number
+            // when a read on the same path omits it.
+            if (deviceChanged || !string.IsNullOrWhiteSpace(current.Device?.SerialNumber))
             {
                 _lastDevice = current.Device;
+            }
+
+            if (deviceChanged)
+            {
                 _lastAc = null;
                 _lowBatteryActive = false;
                 _shutdownImminentActive = false;
@@ -236,9 +242,9 @@ public sealed class UpsEventDetector
             return false;
         }
 
-        // Serial numbers survive USB port changes. For models without a serial number,
-        // use the HID path so that different units of the same model can be distinguished.
-        return string.IsNullOrWhiteSpace(previous.SerialNumber) && string.IsNullOrWhiteSpace(current.SerialNumber)
+        // Serial numbers survive USB port changes. Use the HID path if either
+        // observation lacks a serial number.
+        return string.IsNullOrWhiteSpace(previous.SerialNumber) || string.IsNullOrWhiteSpace(current.SerialNumber)
             ? string.Equals(previous.DevicePath, current.DevicePath, StringComparison.OrdinalIgnoreCase)
             : string.Equals(previous.SerialNumber, current.SerialNumber, StringComparison.Ordinal);
     }
