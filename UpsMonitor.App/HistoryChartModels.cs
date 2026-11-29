@@ -5,7 +5,8 @@ namespace UpsMonitor.App;
 public sealed record HistoryChartSeries(
     string DisplayName,
     string Color,
-    IReadOnlyList<TelemetryHistoryPoint> Points);
+    IReadOnlyList<TelemetryHistoryPoint> Points,
+    bool IsStep = false);
 
 public sealed record HistoryChartReferenceLine(
     string DisplayName,
@@ -24,6 +25,9 @@ public sealed record HistoryChartData
     public required IReadOnlyList<HistoryChartSeries> Series { get; init; }
     public IReadOnlyList<HistoryChartReferenceLine> ReferenceLines { get; init; } = [];
     public IReadOnlyList<HistoryEventMarker> Events { get; init; } = [];
+
+    /// <summary>軸ラベルとツールチップの値の書式。未指定は <c>0.##</c>。</summary>
+    public string ValueFormat { get; init; } = "0.##";
 }
 
 public sealed record HistoryStateTimelineData

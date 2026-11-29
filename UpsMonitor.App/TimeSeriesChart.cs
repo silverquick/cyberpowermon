@@ -256,6 +256,7 @@ public sealed class TimeSeriesChart : FrameworkElement
         {
             var started = false;
             DateTimeOffset? previousTimestamp = null;
+            var previousPoint = default(Point);
             var expectedSpacing = TimeSpan.FromTicks(Math.Max(1, (to - from).Ticks / Math.Max(1, series.Points.Count)));
             var gapLimit = TimeSpan.FromTicks(Math.Max(TimeSpan.FromSeconds(15).Ticks, expectedSpacing.Ticks * 6));
             foreach (var point in series.Points)
@@ -263,16 +264,27 @@ public sealed class TimeSeriesChart : FrameworkElement
                 var chartPoint = new Point(
                     TimeToX(point.Timestamp, from, to, plot),
                     ValueToY(point.Average, minimum, maximum, plot));
-                if (!started || previousTimestamp is { } previous && point.Timestamp - previous > gapLimit)
+                if (!started)
                 {
                     context.BeginFigure(chartPoint, false, false);
                     started = true;
+                }
+                else if (series.IsStep)
+                {
+                    // 階段: 次の点まで前の値のまま水平に進み、その点で値が変わる。空白をまたいでも斜めに結ばない。
+                    context.LineTo(new Point(chartPoint.X, previousPoint.Y), true, false);
+                    context.LineTo(chartPoint, true, false);
+                }
+                else if (previousTimestamp is { } previous && point.Timestamp - previous > gapLimit)
+                {
+                    context.BeginFigure(chartPoint, false, false);
                 }
                 else
                 {
                     context.LineTo(chartPoint, true, false);
                 }
 
+                previousPoint = chartPoint;
                 previousTimestamp = point.Timestamp;
             }
         }
@@ -362,7 +374,7 @@ public sealed class TimeSeriesChart : FrameworkElement
             var point = FindClosestPoint(series.Points, timestamp);
             if (point is not null)
             {
-                var valueStr = $"{point.Average:0.##}{(string.IsNullOrEmpty(Unit) ? string.Empty : $" {Unit}")}";
+                var valueStr = $"{point.Average.ToString(data.ValueFormat, CultureInfo.CurrentCulture)}{(string.IsNullOrEmpty(Unit) ? string.Empty : $" {Unit}")}";
                 lines.Add((ParseBrush(series.Color), $"{series.DisplayName}: {valueStr}"));
             }
         }
@@ -496,9 +508,11 @@ public sealed class TimeSeriesChart : FrameworkElement
         InvalidateVisual();
     }
 
-    private string FormatValue(double value) => string.IsNullOrEmpty(Unit)
-        ? value.ToString("0.##", CultureInfo.CurrentCulture)
-        : $"{value:0.##} {Unit}";
+    private string FormatValue(double value)
+    {
+        var text = value.ToString(Data?.ValueFormat ?? "0.##", CultureInfo.CurrentCulture);
+        return string.IsNullOrEmpty(Unit) ? text : $"{text} {Unit}";
+    }
 
     private static void ExpandRange(ref double minimum, ref double maximum)
     {

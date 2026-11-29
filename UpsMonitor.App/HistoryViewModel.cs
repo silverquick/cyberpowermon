@@ -574,8 +574,10 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         {
             From = history.From,
             To = history.To,
-            Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", history.CumulativeEnergyKwh)],
+            // 累積は観測のない間は水平のまま（階段）。斜めの直線で空白をまたがない。
+            Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", history.CumulativeEnergyKwh, IsStep: true)],
             Events = markers,
+            ValueFormat = "0.####",
         };
     }
 
@@ -619,8 +621,8 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             : "-";
         PeriodEnergySummaryText = summary.TotalEnergyKwh.HasValue
             ? summary.MinBatteryPercent is { } minBattery
-                ? LocalizationManager.Format("HistoryEnergySummaryFormat", summary.TotalEnergyKwh.Value.ToString("0.##", CultureInfo.CurrentCulture), minBattery.ToString("0.#", CultureInfo.CurrentCulture))
-                : $"{summary.TotalEnergyKwh.Value:0.##} kWh"
+                ? LocalizationManager.Format("HistoryEnergySummaryFormat", UiTextFormatting.Amount(summary.TotalEnergyKwh.Value), minBattery.ToString("0.#", CultureInfo.CurrentCulture))
+                : $"{UiTextFormatting.Amount(summary.TotalEnergyKwh.Value)} kWh"
             : "-";
 
         if (summary.TotalEnergyKwh is { } kwh)
@@ -628,7 +630,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             var cost = kwh * _configuration.Monitoring.ElectricityRatePerKwh;
             PeriodCostSummaryText = UiTextFormatting.PeriodCost(cost, _configuration.Monitoring.ElectricityRatePerKwh);
             var co2 = kwh * 0.457;
-            PeriodCo2SummaryText = $"{co2:0.##} kg-CO₂";
+            PeriodCo2SummaryText = $"{UiTextFormatting.Amount(co2)} kg-CO₂";
         }
         else
         {

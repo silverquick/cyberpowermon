@@ -388,11 +388,26 @@ internal static class HistoryLifecycleTests
         Check(vm.HealthHistory!.Series[0].Points.Single().Average == 70 && vm.HealthHistory.Series[1].Points.Single().Average == 80, "raw health fallback");
         Check(vm.PowerFactorHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 50, 100 }), "power factor clamp and invalid VA omission");
         Check(vm.EnergyHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 0.02, 0.05 }), "energy chart shows the observed cumulative series, not a re-integration of downsampled power");
+        Check(vm.EnergyHistory.Series.Single().IsStep && vm.EnergyHistory.ValueFormat == "0.####", "cumulative energy is a step series with fine value format");
+        Check(vm.PowerHistory!.Series.All(x => !x.IsStep) && vm.VoltageHistory!.Series.All(x => !x.IsStep), "other charts keep line drawing");
+        // 小さな電力量は 0 と表示しない（日英で同じ書式）。
+        foreach (var lang in new[] { "ja-JP", "en-US" })
+        {
+            LocalizationManager.Language = lang;
+            Check(UiTextFormatting.Amount(0.002) == "0.002" && UiTextFormatting.Amount(0.0004) == "<0.001" && UiTextFormatting.Amount(0) == "0"
+                && UiTextFormatting.Amount(0.5) == "0.500" && UiTextFormatting.Amount(1.234) == "1.23" && UiTextFormatting.Amount(12) == "12", "small amounts keep three digits " + lang);
+        }
+
+        var tinyVm = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
+            { Summary = new() { TotalEnergyKwh = 0.002 } }) }, new(), e => throw e);
+        tinyVm.SetSnapshot(Snapshot); await tinyVm.RefreshHistoryAsync();
+        Check(tinyVm.PeriodEnergySummaryText == "0.002 kWh" && tinyVm.PeriodCo2SummaryText == "0.001 kg-CO₂", "tiny energy and CO2 are not shown as zero: " + tinyVm.PeriodCo2SummaryText);
+        tinyVm.Dispose();
         // 要約の電力量行は日英のリソースから作り、最低バッテリー残量が無いときは付けない（0% と誤表示しない）。
         var language = LocalizationManager.Language;
         try
         {
-            foreach (var (lang, expected) in new[] { ("en-US", "0.05 kWh  (Min battery 42.5%)"), ("ja-JP", "0.05 kWh  (最低バッテリー 42.5%)") })
+            foreach (var (lang, expected) in new[] { ("en-US", "0.050 kWh  (Min battery 42.5%)"), ("ja-JP", "0.050 kWh  (最低バッテリー 42.5%)") })
             {
                 LocalizationManager.Language = lang;
                 var energyVm = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
@@ -408,7 +423,7 @@ internal static class HistoryLifecycleTests
             var noBattery = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
                 { Summary = new() { TotalEnergyKwh = 0.05 } }) }, new(), e => throw e);
             noBattery.SetSnapshot(Snapshot); await noBattery.RefreshHistoryAsync();
-            Check(noBattery.PeriodEnergySummaryText == "0.05 kWh", "no minimum battery omitted");
+            Check(noBattery.PeriodEnergySummaryText == "0.050 kWh", "no minimum battery omitted");
             noBattery.Dispose();
         }
         finally { LocalizationManager.Language = language; }
