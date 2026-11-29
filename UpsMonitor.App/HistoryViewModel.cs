@@ -568,32 +568,13 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         TelemetryHistoryResult history,
         IReadOnlyList<HistoryEventMarker> markers)
     {
-        var activePoints = HistoryPoints(history, TelemetryMetric.ActivePowerWatts);
-        var energyPoints = new List<TelemetryHistoryPoint>();
-        var accumulatedKwh = 0.0;
-
-        for (var i = 0; i < activePoints.Count; i++)
-        {
-            if (i > 0)
-            {
-                var pPrev = activePoints[i - 1];
-                var pCurr = activePoints[i];
-                var dtHours = (pCurr.Timestamp - pPrev.Timestamp).TotalHours;
-                if (dtHours is > 0 and <= 2.0)
-                {
-                    var wattHours = ((pPrev.Average + pCurr.Average) / 2.0) * dtHours;
-                    accumulatedKwh += wattHours / 1000.0;
-                }
-            }
-
-            energyPoints.Add(new TelemetryHistoryPoint(activePoints[i].Timestamp, accumulatedKwh, accumulatedKwh, accumulatedKwh, accumulatedKwh));
-        }
-
+        // 積算は間引き前の観測のある 1 分だけから Infrastructure で計算済み（要約・日次/月次レポートと同じ値）。
+        // ここで描画用の点から積分し直さない（空白の扱いが要約とずれる）。
         return new HistoryChartData
         {
             From = history.From,
             To = history.To,
-            Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", energyPoints)],
+            Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", history.CumulativeEnergyKwh)],
             Events = markers,
         };
     }
@@ -637,7 +618,9 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             ? $"Avg {summary.AvgActivePowerWatts.Value:0.#}W  (Peak {summary.PeakActivePowerWatts.GetValueOrDefault():0.#}W / {summary.PeakLoadPercent.GetValueOrDefault():0.#}%)"
             : "-";
         PeriodEnergySummaryText = summary.TotalEnergyKwh.HasValue
-            ? $"{summary.TotalEnergyKwh.Value:0.##} kWh  (Min Bat {summary.MinBatteryPercent.GetValueOrDefault():0.#}%)"
+            ? summary.MinBatteryPercent is { } minBattery
+                ? LocalizationManager.Format("HistoryEnergySummaryFormat", summary.TotalEnergyKwh.Value.ToString("0.##", CultureInfo.CurrentCulture), minBattery.ToString("0.#", CultureInfo.CurrentCulture))
+                : $"{summary.TotalEnergyKwh.Value:0.##} kWh"
             : "-";
 
         if (summary.TotalEnergyKwh is { } kwh)

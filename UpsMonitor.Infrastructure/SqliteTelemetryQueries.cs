@@ -126,7 +126,18 @@ public sealed partial class SqliteTelemetryStore
             useRawSamples,
             cancellationToken).ConfigureAwait(false);
 
-        var summary = BuildPeriodSummary(from, to, events, stateChanges, histories);
+        // 電力量は間引き前の 1 分ロールアップから、観測のあった分だけを積算する（日次・月次レポートと同じ区間・同じ式）。
+        var energy = distinctMetrics.Contains(TelemetryMetric.ActivePowerWatts)
+            ? await QueryObservedEnergyAsync(
+                connection,
+                deviceId,
+                fromMilliseconds,
+                toMilliseconds,
+                bucketMilliseconds,
+                cancellationToken).ConfigureAwait(false)
+            : ObservedEnergy.None;
+
+        var summary = BuildPeriodSummary(from, to, events, stateChanges, histories, energy.TotalKwh);
 
         return new TelemetryHistoryResult
         {
@@ -139,6 +150,7 @@ public sealed partial class SqliteTelemetryStore
             BatteryHealthSeries = healthSeries,
             SourceSampleCount = sourceSampleCount,
             Summary = summary,
+            CumulativeEnergyKwh = energy.Points,
         };
     }
 
@@ -616,12 +628,81 @@ public sealed partial class SqliteTelemetryStore
     private static DateTimeOffset FromMilliseconds(long milliseconds) =>
         DateTimeOffset.FromUnixTimeMilliseconds(milliseconds);
 
+    /// <summary>
+    /// 1 分ロールアップ 1 行（観測のあった 1 分）の電力量 (kWh)。履歴の要約・累積グラフと日次・月次レポートで共通に使う。
+    /// 観測の無い分は行が無いので、空白は積算されない（値の補間も、選んだ範囲の全時間への引き伸ばしもしない）。
+    /// </summary>
+    private const string ObservedBucketEnergyKwhSql = "(value_sum * 1.0 / sample_count) / 60.0 / 1000.0";
+
+    private sealed record ObservedEnergy(double? TotalKwh, IReadOnlyList<TelemetryHistoryPoint> Points)
+    {
+        public static ObservedEnergy None { get; } = new(null, []);
+    }
+
+    /// <summary>
+    /// 期間内の有効電力を、観測のあった 1 分ロールアップだけで積算する。描画用の間引きより前に計算し、
+    /// 累積系列は表示バケット（<paramref name="displayBucketMilliseconds"/>）ごとにその時点までの累積 kWh を 1 点出す。
+    /// 観測が 1 分も無いときは合計 null・系列空。観測があれば 0 W でも合計は 0 になる。
+    /// 区間は日次・月次レポートと同じ <c>bucket_utc_ms &gt;= from AND &lt;= to</c>。
+    /// </summary>
+    private static async Task<ObservedEnergy> QueryObservedEnergyAsync(
+        SqliteConnection connection,
+        string deviceId,
+        long fromMilliseconds,
+        long toMilliseconds,
+        long displayBucketMilliseconds,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT bucket_utc_ms, {ObservedBucketEnergyKwhSql}
+            FROM telemetry_rollups_1m
+            WHERE device_id = $device
+                AND metric = $metric
+                AND bucket_utc_ms >= $from
+                AND bucket_utc_ms <= $to
+            ORDER BY bucket_utc_ms;
+            """;
+        AddRangeParameters(command, deviceId, fromMilliseconds, toMilliseconds);
+        command.Parameters.AddWithValue("$metric", (int)TelemetryMetric.ActivePowerWatts);
+
+        var points = new List<TelemetryHistoryPoint>();
+        var accumulatedKwh = 0.0;
+        var observed = false;
+        var currentDisplayBucket = long.MinValue;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            observed = true;
+            accumulatedKwh += reader.GetDouble(1);
+            var displayBucket = reader.GetInt64(0) / displayBucketMilliseconds * displayBucketMilliseconds;
+            var point = new TelemetryHistoryPoint(
+                FromMilliseconds(displayBucket),
+                accumulatedKwh,
+                accumulatedKwh,
+                accumulatedKwh,
+                accumulatedKwh);
+            if (displayBucket == currentDisplayBucket)
+            {
+                points[^1] = point;
+            }
+            else
+            {
+                points.Add(point);
+                currentDisplayBucket = displayBucket;
+            }
+        }
+
+        return observed ? new ObservedEnergy(accumulatedKwh, points) : ObservedEnergy.None;
+    }
+
     private static TelemetryPeriodSummary BuildPeriodSummary(
         DateTimeOffset from,
         DateTimeOffset to,
         IReadOnlyList<UpsEvent> events,
         IReadOnlyList<UpsStateChange> stateChanges,
-        IReadOnlyDictionary<TelemetryMetric, TelemetryMetricHistory> metrics)
+        IReadOnlyDictionary<TelemetryMetric, TelemetryMetricHistory> metrics,
+        double? totalEnergyKwh)
     {
         var outageCount = events.Count(e => e.Type == UpsEventType.PowerLost);
         if (outageCount == 0 && stateChanges.Count > 0)
@@ -656,31 +737,6 @@ public sealed partial class SqliteTelemetryStore
         var batVoltPoints = metrics.GetValueOrDefault(TelemetryMetric.BatteryVoltage)?.Points ?? [];
         var freqPoints = metrics.GetValueOrDefault(TelemetryMetric.FrequencyHertz)?.Points ?? [];
         var tempPoints = metrics.GetValueOrDefault(TelemetryMetric.TemperatureCelsius)?.Points ?? [];
-
-        double? totalEnergyKwh = null;
-        if (activePoints.Count > 0)
-        {
-            var energySumWattHours = 0.0;
-            for (var i = 0; i < activePoints.Count - 1; i++)
-            {
-                var p1 = activePoints[i];
-                var p2 = activePoints[i + 1];
-                var dtHours = (p2.Timestamp - p1.Timestamp).TotalHours;
-                if (dtHours is > 0 and <= 2.0)
-                {
-                    energySumWattHours += ((p1.Average + p2.Average) / 2.0) * dtHours;
-                }
-            }
-
-            if (energySumWattHours == 0.0 && activePoints.Count > 0)
-            {
-                var avgW = activePoints.Average(p => p.Average);
-                var hours = (to - from).TotalHours;
-                energySumWattHours = avgW * hours;
-            }
-
-            totalEnergyKwh = energySumWattHours / 1000.0;
-        }
 
         double? avgPowerFactor = null;
         if (activePoints.Count > 0 && apparentPoints.Count > 0)
@@ -985,7 +1041,7 @@ public sealed partial class SqliteTelemetryStore
             powerCmd.CommandText = $"""
                 SELECT
                     strftime('{strftimeFormat}', datetime(bucket_utc_ms / 1000, 'unixepoch', 'localtime')) AS period_key,
-                    SUM((value_sum * 1.0 / sample_count) / 60.0 / 1000.0) AS energy_kwh,
+                    SUM({ObservedBucketEnergyKwhSql}) AS energy_kwh,
                     SUM(value_sum) / SUM(sample_count) AS avg_watts,
                     MAX(maximum) AS peak_watts
                 FROM telemetry_rollups_1m

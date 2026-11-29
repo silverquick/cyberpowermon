@@ -31,6 +31,7 @@
     <sys:String x:Key="HistoryWaitingForUps">History recording starts after the UPS connects</sys:String>
     <sys:String x:Key="HistoryLoading">Loading history…</sys:String>
     <sys:String x:Key="HistoryStatusFormat">{0:N0} samples in range · {1:N0} all-HID numeric values · {2:N0} events · updated {3}</sys:String>
+    <sys:String x:Key="HistoryEnergySummaryFormat">{0} kWh  (Min battery {1}%)</sys:String>
     <sys:String x:Key="HistoryLoadErrorFormat">Could not load history: {0}</sys:String>
     <sys:String x:Key="HistoryStorageErrorFormat">Local history database error: {0}</sys:String>
     <sys:String x:Key="SensorUnsupported">Unsupported by connected UPS</sys:String>

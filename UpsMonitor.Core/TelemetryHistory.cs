@@ -106,6 +106,13 @@ public sealed record TelemetryHistoryResult
 
     public required long SourceSampleCount { get; init; }
     public TelemetryPeriodSummary? Summary { get; init; }
+
+    /// <summary>
+    /// 積算電力量グラフ用の累積 kWh 系列。1 分ロールアップで観測のあった分だけを、描画用の間引きの前に積算する
+    /// （日次・月次レポートと同じ区間・同じ式。<see cref="TelemetryPeriodSummary.TotalEnergyKwh"/> は末尾の値と一致する）。
+    /// 観測のない空白は積算しない。有効電力を問い合わせていない、または観測が無いときは空。
+    /// </summary>
+    public IReadOnlyList<TelemetryHistoryPoint> CumulativeEnergyKwh { get; init; } = [];
 }
 
 public sealed record TelemetryDatabaseStatistics

@@ -31,6 +31,7 @@
     <sys:String x:Key="HistoryWaitingForUps">UPS接続後に履歴の記録を開始します</sys:String>
     <sys:String x:Key="HistoryLoading">履歴を読み込んでいます…</sys:String>
     <sys:String x:Key="HistoryStatusFormat">対象期間 {0:N0} サンプル · 全HID数値 {1:N0} 件 · イベント {2:N0} 件 · 更新 {3}</sys:String>
+    <sys:String x:Key="HistoryEnergySummaryFormat">{0} kWh  (最低バッテリー {1}%)</sys:String>
     <sys:String x:Key="HistoryLoadErrorFormat">履歴の読み込みに失敗しました：{0}</sys:String>
     <sys:String x:Key="HistoryStorageErrorFormat">ローカル履歴DBエラー：{0}</sys:String>
     <sys:String x:Key="SensorUnsupported">接続中の UPS は非対応です</sys:String>

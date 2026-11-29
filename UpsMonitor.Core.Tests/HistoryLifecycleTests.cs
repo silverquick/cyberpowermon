@@ -378,6 +378,7 @@ internal static class HistoryLifecycleTests
                 [TelemetryMetric.ApparentPowerVoltAmperes] = new(TelemetryMetric.ApparentPowerVoltAmperes, times.Select((time, i) => Point(time, i == 0 ? 200 : i == 1 ? 150 : 0)).ToArray()),
             },
             BatteryHealth = [health],
+            CumulativeEnergyKwh = [Point(from, 0.02), Point(Now, 0.05)],
         };
         var queries = Queries() with { History = (_, _, _, _, _) => Task.FromResult(result) };
         using var vm = new HistoryViewModel(queries, new(), e => throw e);
@@ -386,7 +387,31 @@ internal static class HistoryLifecycleTests
         await vm.RefreshHistoryAsync();
         Check(vm.HealthHistory!.Series[0].Points.Single().Average == 70 && vm.HealthHistory.Series[1].Points.Single().Average == 80, "raw health fallback");
         Check(vm.PowerFactorHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 50, 100 }), "power factor clamp and invalid VA omission");
-        Check(Math.Abs(vm.EnergyHistory!.Series.Single().Points[^1].Average - 0.1) < 1e-9, "energy trapezoid and long gap exclusion");
+        Check(vm.EnergyHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 0.02, 0.05 }), "energy chart shows the observed cumulative series, not a re-integration of downsampled power");
+        // 要約の電力量行は日英のリソースから作り、最低バッテリー残量が無いときは付けない（0% と誤表示しない）。
+        var language = LocalizationManager.Language;
+        try
+        {
+            foreach (var (lang, expected) in new[] { ("en-US", "0.05 kWh  (Min battery 42.5%)"), ("ja-JP", "0.05 kWh  (最低バッテリー 42.5%)") })
+            {
+                LocalizationManager.Language = lang;
+                var energyVm = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
+                    { Summary = new() { TotalEnergyKwh = 0.05, MinBatteryPercent = 42.5 } }) }, new(), e => throw e);
+                energyVm.SetSnapshot(Snapshot); await energyVm.RefreshHistoryAsync();
+                Check(energyVm.PeriodEnergySummaryText == expected && !energyVm.PeriodEnergySummaryText.Contains("Min Bat"), $"energy summary {lang}: {energyVm.PeriodEnergySummaryText}");
+                var otherLang = lang == "en-US" ? "ja-JP" : "en-US";
+                LocalizationManager.Language = otherLang; energyVm.RefreshLanguage(refresh: false);
+                Check(energyVm.PeriodEnergySummaryText.Contains(otherLang == "en-US" ? "Min battery" : "最低バッテリー"), "energy summary rebuilt from held summary on language switch");
+                energyVm.Dispose();
+            }
+
+            var noBattery = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
+                { Summary = new() { TotalEnergyKwh = 0.05 } }) }, new(), e => throw e);
+            noBattery.SetSnapshot(Snapshot); await noBattery.RefreshHistoryAsync();
+            Check(noBattery.PeriodEnergySummaryText == "0.05 kWh", "no minimum battery omitted");
+            noBattery.Dispose();
+        }
+        finally { LocalizationManager.Language = language; }
         Check(vm.VoltageHistory!.ReferenceLines.Select(x => x.Value).SequenceEqual(new double[] { 90, 110 }) &&
             vm.PowerHistory!.ReferenceLines.Single().Value == 400 && vm.BatteryChargeHistory!.ReferenceLines.Count == 2, "snapshot reference lines");
         Check(vm.FrequencyEmptyText == LocalizationManager.Get("SensorUnsupported"), "missing sensor hint");
