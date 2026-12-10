@@ -568,33 +568,17 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         TelemetryHistoryResult history,
         IReadOnlyList<HistoryEventMarker> markers)
     {
-        var activePoints = HistoryPoints(history, TelemetryMetric.ActivePowerWatts);
-        var energyPoints = new List<TelemetryHistoryPoint>();
-        var accumulatedKwh = 0.0;
-
-        for (var i = 0; i < activePoints.Count; i++)
-        {
-            if (i > 0)
-            {
-                var pPrev = activePoints[i - 1];
-                var pCurr = activePoints[i];
-                var dtHours = (pCurr.Timestamp - pPrev.Timestamp).TotalHours;
-                if (dtHours is > 0 and <= 2.0)
-                {
-                    var wattHours = ((pPrev.Average + pCurr.Average) / 2.0) * dtHours;
-                    accumulatedKwh += wattHours / 1000.0;
-                }
-            }
-
-            energyPoints.Add(new TelemetryHistoryPoint(activePoints[i].Timestamp, accumulatedKwh, accumulatedKwh, accumulatedKwh, accumulatedKwh));
-        }
-
+        // 積算は間引き前の観測のある 1 分だけから Infrastructure で計算済み（要約・日次/月次レポートと同じ値）。
+        // ここで描画用の点から積分し直さない（空白の扱いが要約とずれる）。
         return new HistoryChartData
         {
             From = history.From,
             To = history.To,
-            Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", energyPoints)],
+            // 累積は観測のない間は水平のまま（階段）。斜めの直線で空白をまたがない。
+            Series = [new HistoryChartSeries(L("HistorySeriesEnergy"), "#10B981", history.CumulativeEnergyKwh, IsStep: true)],
             Events = markers,
+            ValueFormat = "0.####",
+            TooltipValueFormatter = UiTextFormatting.Amount,
         };
     }
 
@@ -637,7 +621,9 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             ? $"Avg {summary.AvgActivePowerWatts.Value:0.#}W  (Peak {summary.PeakActivePowerWatts.GetValueOrDefault():0.#}W / {summary.PeakLoadPercent.GetValueOrDefault():0.#}%)"
             : "-";
         PeriodEnergySummaryText = summary.TotalEnergyKwh.HasValue
-            ? $"{summary.TotalEnergyKwh.Value:0.##} kWh  (Min Bat {summary.MinBatteryPercent.GetValueOrDefault():0.#}%)"
+            ? summary.MinBatteryPercent is { } minBattery
+                ? LocalizationManager.Format("HistoryEnergySummaryFormat", UiTextFormatting.Amount(summary.TotalEnergyKwh.Value), minBattery.ToString("0.#", CultureInfo.CurrentCulture))
+                : $"{UiTextFormatting.Amount(summary.TotalEnergyKwh.Value)} kWh"
             : "-";
 
         if (summary.TotalEnergyKwh is { } kwh)
@@ -645,7 +631,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
             var cost = kwh * _configuration.Monitoring.ElectricityRatePerKwh;
             PeriodCostSummaryText = UiTextFormatting.PeriodCost(cost, _configuration.Monitoring.ElectricityRatePerKwh);
             var co2 = kwh * 0.457;
-            PeriodCo2SummaryText = $"{co2:0.##} kg-CO₂";
+            PeriodCo2SummaryText = $"{UiTextFormatting.Amount(co2)} kg-CO₂";
         }
         else
         {

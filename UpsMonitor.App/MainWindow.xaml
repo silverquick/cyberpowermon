@@ -8,6 +8,7 @@
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <local:EnergyPeriodFormatConverter x:Key="EnergyPeriodFormatConverter" />
+        <local:EnergyKwhFormatConverter x:Key="EnergyKwhFormatConverter" />
         <local:EstimatedCostFormatConverter x:Key="EstimatedCostFormatConverter" />
         <Style x:Key="CardStyle" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource PanelBrush}" />
@@ -654,7 +655,7 @@
                                     <DataGrid ItemsSource="{Binding History.EnergyReports}" Style="{StaticResource TelemetryGridStyle}" MaxHeight="220" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="{DynamicResource ColumnDate}" Binding="{Binding Converter={StaticResource EnergyPeriodFormatConverter}}" Width="100" />
-                                            <DataGridTextColumn Header="{DynamicResource ColumnEnergyKwh}" Binding="{Binding EnergyKwh, StringFormat={}{0:F2} kWh}" Width="95" />
+                                            <DataGridTextColumn Header="{DynamicResource ColumnEnergyKwh}" Binding="{Binding EnergyKwh, Converter={StaticResource EnergyKwhFormatConverter}}" Width="95" />
                                             <DataGridTemplateColumn Header="{DynamicResource ColumnEstimatedCost}" Width="120">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>

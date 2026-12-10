@@ -378,6 +378,7 @@ internal static class HistoryLifecycleTests
                 [TelemetryMetric.ApparentPowerVoltAmperes] = new(TelemetryMetric.ApparentPowerVoltAmperes, times.Select((time, i) => Point(time, i == 0 ? 200 : i == 1 ? 150 : 0)).ToArray()),
             },
             BatteryHealth = [health],
+            CumulativeEnergyKwh = [Point(from, 0.02), Point(Now, 0.05)],
         };
         var queries = Queries() with { History = (_, _, _, _, _) => Task.FromResult(result) };
         using var vm = new HistoryViewModel(queries, new(), e => throw e);
@@ -386,7 +387,61 @@ internal static class HistoryLifecycleTests
         await vm.RefreshHistoryAsync();
         Check(vm.HealthHistory!.Series[0].Points.Single().Average == 70 && vm.HealthHistory.Series[1].Points.Single().Average == 80, "raw health fallback");
         Check(vm.PowerFactorHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 50, 100 }), "power factor clamp and invalid VA omission");
-        Check(Math.Abs(vm.EnergyHistory!.Series.Single().Points[^1].Average - 0.1) < 1e-9, "energy trapezoid and long gap exclusion");
+        Check(vm.EnergyHistory!.Series.Single().Points.Select(x => x.Average).SequenceEqual(new double[] { 0.02, 0.05 }), "energy chart shows the observed cumulative series, not a re-integration of downsampled power");
+        Check(vm.EnergyHistory.Series.Single().IsStep && vm.EnergyHistory.ValueFormat == "0.####", "cumulative energy is a step series with fine value format");
+        Check(vm.PowerHistory!.Series.All(x => !x.IsStep) && vm.VoltageHistory!.Series.All(x => !x.IsStep), "other charts keep line drawing");
+        // ツールチップ: 階段（累積）は 12 時と 18 時の観測の間の 16 時で、18 時ではなく 12 時の値を指す。他の系列は最近傍のまま。
+        var noon = Now.Date.AddHours(12); var noonTime = new DateTimeOffset(noon, Now.Offset);
+        var stepSeries = new HistoryChartSeries("e", "#000000", [Point(noonTime, 0.02), Point(noonTime.AddHours(6), 0.05)], IsStep: true);
+        var lineSeries = stepSeries with { IsStep = false };
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddHours(4))!.Average == 0.02, "step tooltip uses the point at or before the cursor");
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddHours(6))!.Average == 0.05 && HistoryChartLookup.Find(stepSeries, noonTime)!.Average == 0.02, "step tooltip includes the same instant");
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddHours(5))!.Average == 0.02 && HistoryChartLookup.Find(stepSeries, noonTime.AddHours(24))!.Average == 0.05, "step tooltip holds the last value");
+        Check(HistoryChartLookup.Find(stepSeries, noonTime.AddTicks(-1)) is null, "step tooltip has no value before the first point");
+        Check(HistoryChartLookup.Find(lineSeries, noonTime.AddHours(1))!.Average == 0.02 && HistoryChartLookup.Find(lineSeries, noonTime.AddHours(4))!.Average == 0.05, "line series keeps nearest-point tooltip");
+        // 1 W を 1 分観測した約 0.0000167 kWh は、ツールチップで 0 にならない。
+        Check(vm.EnergyHistory.TooltipValueFormatter!(1.0 / 60000.0) == "<0.001" && vm.EnergyHistory.TooltipValueFormatter(0.002) == "0.002", "tooltip keeps tiny positive energy visible");
+        // 閾値の「<0.001」も同じカルチャーで書式化する。
+        var german = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+        Check(UiTextFormatting.Amount(0.0004, german) == "<0,001" && UiTextFormatting.Amount(0.002, german) == "0,002" && UiTextFormatting.Amount(1.234, german) == "1,23", "amount threshold uses the same culture");
+        Check(UiTextFormatting.Amount(0.0004, System.Globalization.CultureInfo.InvariantCulture) == "<0.001", "invariant threshold");
+        // 小さな電力量は 0 と表示しない（日英で同じ書式）。
+        foreach (var lang in new[] { "ja-JP", "en-US" })
+        {
+            LocalizationManager.Language = lang;
+            Check(UiTextFormatting.Amount(0.002) == "0.002" && UiTextFormatting.Amount(0.0004) == "<0.001" && UiTextFormatting.Amount(0) == "0"
+                && UiTextFormatting.Amount(0.5) == "0.500" && UiTextFormatting.Amount(1.234) == "1.23" && UiTextFormatting.Amount(12) == "12", "small amounts keep three digits " + lang);
+        }
+
+        var tinyVm = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
+            { Summary = new() { TotalEnergyKwh = 0.002 } }) }, new(), e => throw e);
+        tinyVm.SetSnapshot(Snapshot); await tinyVm.RefreshHistoryAsync();
+        Check(tinyVm.PeriodEnergySummaryText == "0.002 kWh" && tinyVm.PeriodCo2SummaryText == "0.001 kg-CO₂", "tiny energy and CO2 are not shown as zero: " + tinyVm.PeriodCo2SummaryText);
+        tinyVm.Dispose();
+        // 要約の電力量行は日英のリソースから作り、最低バッテリー残量が無いときは付けない（0% と誤表示しない）。
+        var language = LocalizationManager.Language;
+        try
+        {
+            foreach (var (lang, expected) in new[] { ("en-US", "0.050 kWh  (Min battery 42.5%)"), ("ja-JP", "0.050 kWh  (最低バッテリー 42.5%)") })
+            {
+                LocalizationManager.Language = lang;
+                var energyVm = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
+                    { Summary = new() { TotalEnergyKwh = 0.05, MinBatteryPercent = 42.5 } }) }, new(), e => throw e);
+                energyVm.SetSnapshot(Snapshot); await energyVm.RefreshHistoryAsync();
+                Check(energyVm.PeriodEnergySummaryText == expected && !energyVm.PeriodEnergySummaryText.Contains("Min Bat"), $"energy summary {lang}: {energyVm.PeriodEnergySummaryText}");
+                var otherLang = lang == "en-US" ? "ja-JP" : "en-US";
+                LocalizationManager.Language = otherLang; energyVm.RefreshLanguage(refresh: false);
+                Check(energyVm.PeriodEnergySummaryText.Contains(otherLang == "en-US" ? "Min battery" : "最低バッテリー"), "energy summary rebuilt from held summary on language switch");
+                energyVm.Dispose();
+            }
+
+            var noBattery = new HistoryViewModel(Queries() with { History = (_, from, to, _, _) => Task.FromResult(Result(from, to) with
+                { Summary = new() { TotalEnergyKwh = 0.05 } }) }, new(), e => throw e);
+            noBattery.SetSnapshot(Snapshot); await noBattery.RefreshHistoryAsync();
+            Check(noBattery.PeriodEnergySummaryText == "0.050 kWh", "no minimum battery omitted");
+            noBattery.Dispose();
+        }
+        finally { LocalizationManager.Language = language; }
         Check(vm.VoltageHistory!.ReferenceLines.Select(x => x.Value).SequenceEqual(new double[] { 90, 110 }) &&
             vm.PowerHistory!.ReferenceLines.Single().Value == 400 && vm.BatteryChargeHistory!.ReferenceLines.Count == 2, "snapshot reference lines");
         Check(vm.FrequencyEmptyText == LocalizationManager.Get("SensorUnsupported"), "missing sensor hint");
