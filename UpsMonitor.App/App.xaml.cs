@@ -125,18 +125,24 @@ public partial class App : Application
         {
             var cleanupTask = Task.Run(async () =>
             {
-                var (monitoring, export) = _viewModel?.BeginShutdown() ?? (Task.CompletedTask, Task.CompletedTask);
+                var monitoring = Task.CompletedTask;
+                var export = Task.CompletedTask;
+                Task<HistoryShutdownResult>? storeShutdown;
                 try
                 {
+                    (monitoring, export) = _viewModel?.BeginShutdown() ?? (Task.CompletedTask, Task.CompletedTask);
                     await monitoring.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
-                    // A slow or failed engine must not hold up the history drain.
+                    // A failed shutdown setup or slow engine must not hold up the history drain.
+                }
+                finally
+                {
+                    storeShutdown = _historyStore?.StopAsync();
+                    Volatile.Write(ref historyShutdown, storeShutdown);
                 }
 
-                var storeShutdown = _historyStore?.StopAsync();
-                Volatile.Write(ref historyShutdown, storeShutdown);
                 await Task.WhenAll(monitoring, export, RecordHistoryShutdownAsync(storeShutdown)).ConfigureAwait(false);
             });
 

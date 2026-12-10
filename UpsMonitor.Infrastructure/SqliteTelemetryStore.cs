@@ -83,6 +83,7 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
 
         void SaveSnapshot(SqliteTransaction transaction)
         {
+            rawUpdates.Clear();
             InsertSnapshot(connection, transaction, deviceId, timestampMilliseconds, snapshot, telemetry, state);
             if (saveClosingBucket)
             {
