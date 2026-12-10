@@ -319,6 +319,52 @@ internal static class SavedEventTests
         finally { LocalizationManager.Language = language; }
     }
 
+    public static void ObservedOutage()
+    {
+        // Event type integers are persisted. Read legacy IDs alongside the new event.
+        var powerLost = Event(0, (UpsEventType)0);
+        var restored = Event(1, (UpsEventType)1);
+        var highLoad = Event(2, (UpsEventType)9);
+        var observed = Event(3, UpsEventType.PowerOutageObserved) with { PreviousState = UpsPowerState.Unknown };
+        RunStore(async (store, _) =>
+        {
+            await Seed(store, [powerLost, restored, highLoad, observed]);
+            var result = await store.QueryEventsAsync(new());
+            Check(result.Events.Select(e => e.Type).SequenceEqual([
+                UpsEventType.PowerOutageObserved, UpsEventType.HighLoadWarning, UpsEventType.PowerRestored, UpsEventType.PowerLost
+            ]), "old and new type IDs retain their meanings");
+            var filtered = await store.QueryEventsAsync(new()
+            {
+                EventTypes = new HashSet<UpsEventType> { UpsEventType.PowerOutageObserved },
+                Severity = UpsEventSeverity.Warning,
+            });
+            Check(filtered.Events.Single() == observed, "filter matches only first observed outages");
+        }).GetAwaiter().GetResult();
+
+        var previousLanguage = LocalizationManager.Language;
+        try
+        {
+            using var vm = new LogsViewModel((SqliteTelemetryStore?)null);
+            vm.EventType = UpsEventType.PowerOutageObserved;
+            vm.AddLive(powerLost);
+            vm.AddLive(observed);
+            var filter = vm.TypeOptions.Single(o => o.Type == UpsEventType.PowerOutageObserved);
+            foreach (var (language, title, message) in new[]
+            {
+                ("ja-JP", "停電中（初回観測）", "商用電源の状態を初めて確認した時点で、すでに停電していました。"),
+                ("en-US", "Outage already in progress", "AC power was already absent when first checked."),
+            })
+            {
+                LocalizationManager.Language = language;
+                vm.RefreshLanguage();
+                var row = vm.FilteredEvents.Single();
+                Check(filter.DisplayName == title && row.Type == title && row.Message == message, "outage filter and row are translated");
+                Check(vm.EventType == UpsEventType.PowerOutageObserved, "language switch preserves the selected type");
+            }
+        }
+        finally { LocalizationManager.Language = previousLanguage; }
+    }
+
     private static async Task Until(Func<bool> predicate)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);

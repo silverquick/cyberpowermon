@@ -12,6 +12,7 @@ public enum UpsEventType
     UpsReconnected,
     VoltageAbnormal,
     HighLoadWarning,
+    PowerOutageObserved, // Keep persisted event type values stable by appending new types.
 }
 
 public enum UpsEventSeverity
@@ -31,7 +32,7 @@ public sealed record UpsEvent(
     public UpsEventSeverity Severity => Type switch
     {
         UpsEventType.BatteryCritical or UpsEventType.OverloadDetected => UpsEventSeverity.Critical,
-        UpsEventType.PowerLost or UpsEventType.BatteryLow or UpsEventType.RuntimeLow
+        UpsEventType.PowerLost or UpsEventType.PowerOutageObserved or UpsEventType.BatteryLow or UpsEventType.RuntimeLow
             or UpsEventType.UpsDisconnected or UpsEventType.VoltageAbnormal
             or UpsEventType.HighLoadWarning => UpsEventSeverity.Warning,
         _ => UpsEventSeverity.Information,
@@ -53,6 +54,11 @@ public sealed class UpsEventDetector
     private TimeSpan _runtimeLowThreshold;
     private UpsAlertThresholds _alertThresholds;
     private UpsSnapshot? _previous;
+    private UpsDeviceInfo? _lastDevice;
+    private (bool Present, UpsPowerState State)? _lastAc;
+    private bool _lowBatteryActive;
+    private bool _shutdownImminentActive;
+    private bool _overloadActive;
     private bool _runtimeWasLow;
     private bool _highLoadActive;
     private bool _voltageAbnormalActive;
@@ -89,62 +95,91 @@ public sealed class UpsEventDetector
             : UpsPowerStateEvaluator.Evaluate(previous);
         var currentState = UpsPowerStateEvaluator.Evaluate(current);
 
-        if (previous is null)
+        if (current.IsConnected)
         {
-            if (current.IsConnected)
+            // Start fresh when the device changes. A disconnected or incomplete sample
+            // cannot establish that power was restored or that an alarm cleared.
+            var deviceChanged = !IsSameDevice(_lastDevice, current.Device);
+            // Keep the latest path for a known device, and retain its serial number
+            // when a read on the same path omits it.
+            if (deviceChanged || !string.IsNullOrWhiteSpace(current.Device?.SerialNumber))
             {
-                Add(UpsEventType.UpsReconnected, $"UPS connected: {current.Device?.DisplayName ?? "Unknown device"}");
-            }
-        }
-        else
-        {
-            if (previous.IsConnected && !current.IsConnected)
-            {
-                Add(UpsEventType.UpsDisconnected, "UPS disconnected");
-            }
-            else if (!previous.IsConnected && current.IsConnected)
-            {
-                Add(UpsEventType.UpsReconnected, $"UPS reconnected: {current.Device?.DisplayName ?? "Unknown device"}");
+                _lastDevice = current.Device;
             }
 
-            if (previous.AcPresent is true && current.AcPresent is false)
+            if (deviceChanged)
             {
-                Add(UpsEventType.PowerLost, "AC power lost");
-            }
-            else if (previous.AcPresent is false && current.AcPresent is true)
-            {
-                Add(UpsEventType.PowerRestored, "AC power restored");
-            }
-
-            if (previous.LowBattery is not true && current.LowBattery is true)
-            {
-                Add(UpsEventType.BatteryLow, "Battery is below the remaining capacity limit");
+                _lastAc = null;
+                _lowBatteryActive = false;
+                _shutdownImminentActive = false;
+                _overloadActive = false;
+                _runtimeWasLow = false;
+                _highLoadActive = false;
+                _voltageAbnormalActive = false;
+                previousState = UpsPowerState.Unknown;
             }
 
-            if (previous.ShutdownImminent is not true && current.ShutdownImminent is true)
+            if (previous?.IsConnected is not true || deviceChanged)
+            {
+                var connection = previous is null || deviceChanged ? "connected" : "reconnected";
+                Add(UpsEventType.UpsReconnected, $"UPS {connection}: {current.Device?.DisplayName ?? "Unknown device"}");
+            }
+
+            var acLost = false;
+            if (current.AcPresent is { } acPresent)
+            {
+                if (acPresent && _lastAc is { Present: false } outage)
+                {
+                    Add(UpsEventType.PowerRestored, "AC power restored", outage.State);
+                }
+                else if (!acPresent && _lastAc is { Present: true } online)
+                {
+                    Add(UpsEventType.PowerLost, "AC power lost", online.State);
+                    acLost = true;
+                }
+                else if (!acPresent && _lastAc is null)
+                {
+                    Add(UpsEventType.PowerOutageObserved, "AC power was already absent when first checked", UpsPowerState.Unknown);
+                }
+
+                _lastAc = (acPresent, currentState);
+            }
+
+            var criticalRaised = BecameActive(current.ShutdownImminent, ref _shutdownImminentActive);
+            if (criticalRaised)
             {
                 Add(UpsEventType.BatteryCritical, "UPS reports shutdown imminent");
             }
 
-            if (previous.Overload is not true && current.Overload is true)
+            var lowRaised = BecameActive(current.LowBattery, ref _lowBatteryActive);
+            if (lowRaised)
+            {
+                Add(UpsEventType.BatteryLow, "Battery is below the remaining capacity limit");
+            }
+
+            // An alarm that was already active on AC may now need the battery command.
+            if (acLost && !criticalRaised && !lowRaised)
+            {
+                if (_shutdownImminentActive)
+                {
+                    Add(UpsEventType.BatteryCritical, "UPS reports shutdown imminent after AC power was lost");
+                }
+                else if (_lowBatteryActive)
+                {
+                    Add(UpsEventType.BatteryLow, "Battery is below the remaining capacity limit after AC power was lost");
+                }
+            }
+
+            if (BecameActive(current.Overload, ref _overloadActive))
             {
                 Add(UpsEventType.OverloadDetected, "UPS overload detected");
             }
-        }
 
-        var runtimeIsLow = current.IsConnected
-            && current.RuntimeRemaining is { } runtime
-            && runtime <= _runtimeLowThreshold;
+            if (current.RuntimeRemaining is { } runtime && BecameActive(runtime <= _runtimeLowThreshold, ref _runtimeWasLow))
+            {
+                Add(UpsEventType.RuntimeLow, $"UPS runtime is at or below {_runtimeLowThreshold.TotalMinutes:0.#} minutes");
+            }
 
-        if (runtimeIsLow && !_runtimeWasLow)
-        {
-            Add(UpsEventType.RuntimeLow, $"UPS runtime is at or below {_runtimeLowThreshold.TotalMinutes:0.#} minutes");
-        }
-
-        _runtimeWasLow = runtimeIsLow;
-
-        if (current.IsConnected)
-        {
             if (current.PercentLoad is { } load)
             {
                 if (!_highLoadActive)
@@ -185,19 +220,49 @@ public sealed class UpsEventDetector
                 }
             }
         }
-        else
+        else if (previous?.IsConnected is true)
         {
-            _highLoadActive = false;
-            _voltageAbnormalActive = false;
+            Add(UpsEventType.UpsDisconnected, "UPS disconnected");
         }
 
         _previous = current;
         return (IReadOnlyList<UpsEvent>?)events ?? Array.Empty<UpsEvent>();
 
-        void Add(UpsEventType type, string message)
+        void Add(UpsEventType type, string message, UpsPowerState? from = null)
         {
             events ??= new List<UpsEvent>();
-            events.Add(new UpsEvent(current.Timestamp, type, message, previousState, currentState));
+            events.Add(new UpsEvent(current.Timestamp, type, message, from ?? previousState, currentState));
         }
+    }
+
+    private static bool BecameActive(bool? reading, ref bool wasActive)
+    {
+        if (reading is not { } active)
+        {
+            return false;
+        }
+
+        var becameActive = active && !wasActive;
+        wasActive = active;
+        return becameActive;
+    }
+
+    private static bool IsSameDevice(UpsDeviceInfo? previous, UpsDeviceInfo? current)
+    {
+        if (ReferenceEquals(previous, current))
+        {
+            return true;
+        }
+
+        if (previous is null || current is null || previous.VendorId != current.VendorId || previous.ProductId != current.ProductId)
+        {
+            return false;
+        }
+
+        // Serial numbers survive USB port changes. Use the HID path if either
+        // observation lacks a serial number.
+        return string.IsNullOrWhiteSpace(previous.SerialNumber) || string.IsNullOrWhiteSpace(current.SerialNumber)
+            ? string.Equals(previous.DevicePath, current.DevicePath, StringComparison.OrdinalIgnoreCase)
+            : string.Equals(previous.SerialNumber, current.SerialNumber, StringComparison.Ordinal);
     }
 }

@@ -34,6 +34,10 @@
     <sys:String x:Key="HistoryEnergySummaryFormat">{0} kWh  (Min battery {1}%)</sys:String>
     <sys:String x:Key="HistoryLoadErrorFormat">Could not load history: {0}</sys:String>
     <sys:String x:Key="HistoryStorageErrorFormat">Local history database error: {0}</sys:String>
+    <sys:String x:Key="EventStorageError">UPS event storage error</sys:String>
+    <sys:String x:Key="EventStorageErrorDetailFormat">{0}: {1}</sys:String>
+    <sys:String x:Key="EventFileLog">Daily event log</sys:String>
+    <sys:String x:Key="EventStorageDestination">Storage</sys:String>
     <sys:String x:Key="SensorUnsupported">Unsupported by connected UPS</sys:String>
     <sys:String x:Key="SensorUnsupportedDetail">Not provided over this UPS USB interface</sys:String>
     <sys:String x:Key="HistoryRange1Hour">Last hour</sys:String>
@@ -243,6 +247,7 @@
     <sys:String x:Key="ConfigurationLoadErrorFormat">Configuration could not be loaded: {0}</sys:String>
 
     <sys:String x:Key="EventPowerLost">Power lost</sys:String>
+    <sys:String x:Key="EventPowerOutageObserved">Outage already in progress</sys:String>
     <sys:String x:Key="EventPowerRestored">Power restored</sys:String>
     <sys:String x:Key="EventBatteryLow">Battery low</sys:String>
     <sys:String x:Key="EventBatteryCritical">Battery critical</sys:String>
@@ -251,6 +256,7 @@
     <sys:String x:Key="EventUpsDisconnected">UPS disconnected</sys:String>
     <sys:String x:Key="EventUpsReconnected">UPS connected</sys:String>
     <sys:String x:Key="EventMessagePowerLost">AC power was lost.</sys:String>
+    <sys:String x:Key="EventMessagePowerOutageObserved">AC power was already absent when first checked.</sys:String>
     <sys:String x:Key="EventMessagePowerRestored">AC power was restored.</sys:String>
     <sys:String x:Key="EventMessageBatteryLow">Battery is below the remaining capacity limit.</sys:String>
     <sys:String x:Key="EventMessageBatteryCritical">UPS reports shutdown imminent.</sys:String>

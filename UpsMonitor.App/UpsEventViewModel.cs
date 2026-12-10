@@ -22,6 +22,7 @@ public sealed class UpsEventViewModel : INotifyPropertyChanged
     public string Type => _source.Type switch
     {
         UpsEventType.PowerLost => LocalizationManager.Get("EventPowerLost"),
+        UpsEventType.PowerOutageObserved => LocalizationManager.Get("EventPowerOutageObserved"),
         UpsEventType.PowerRestored => LocalizationManager.Get("EventPowerRestored"),
         UpsEventType.BatteryLow => LocalizationManager.Get("EventBatteryLow"),
         UpsEventType.BatteryCritical => LocalizationManager.Get("EventBatteryCritical"),
@@ -37,6 +38,7 @@ public sealed class UpsEventViewModel : INotifyPropertyChanged
     public string Message => LocalizationManager.Get(_source.Type switch
     {
         UpsEventType.PowerLost => "EventMessagePowerLost",
+        UpsEventType.PowerOutageObserved => "EventMessagePowerOutageObserved",
         UpsEventType.PowerRestored => "EventMessagePowerRestored",
         UpsEventType.BatteryLow => "EventMessageBatteryLow",
         UpsEventType.BatteryCritical => "EventMessageBatteryCritical",

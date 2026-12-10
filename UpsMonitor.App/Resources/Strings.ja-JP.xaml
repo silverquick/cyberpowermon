@@ -34,6 +34,10 @@
     <sys:String x:Key="HistoryEnergySummaryFormat">{0} kWh  (最低バッテリー {1}%)</sys:String>
     <sys:String x:Key="HistoryLoadErrorFormat">履歴の読み込みに失敗しました：{0}</sys:String>
     <sys:String x:Key="HistoryStorageErrorFormat">ローカル履歴DBエラー：{0}</sys:String>
+    <sys:String x:Key="EventStorageError">UPSイベントの保存エラー</sys:String>
+    <sys:String x:Key="EventStorageErrorDetailFormat">{0}：{1}</sys:String>
+    <sys:String x:Key="EventFileLog">日別イベントログ</sys:String>
+    <sys:String x:Key="EventStorageDestination">保存先</sys:String>
     <sys:String x:Key="SensorUnsupported">接続中の UPS は非対応です</sys:String>
     <sys:String x:Key="SensorUnsupportedDetail">この UPS の USB インターフェースでは提供されていません</sys:String>
     <sys:String x:Key="HistoryRange1Hour">過去1時間</sys:String>
@@ -243,6 +247,7 @@
     <sys:String x:Key="ConfigurationLoadErrorFormat">設定を読み込めませんでした：{0}</sys:String>
 
     <sys:String x:Key="EventPowerLost">停電</sys:String>
+    <sys:String x:Key="EventPowerOutageObserved">停電中（初回観測）</sys:String>
     <sys:String x:Key="EventPowerRestored">復電</sys:String>
     <sys:String x:Key="EventBatteryLow">バッテリー低下</sys:String>
     <sys:String x:Key="EventBatteryCritical">バッテリー危険</sys:String>
@@ -251,6 +256,7 @@
     <sys:String x:Key="EventUpsDisconnected">UPS切断</sys:String>
     <sys:String x:Key="EventUpsReconnected">UPS接続</sys:String>
     <sys:String x:Key="EventMessagePowerLost">商用電源が失われました。</sys:String>
+    <sys:String x:Key="EventMessagePowerOutageObserved">商用電源の状態を初めて確認した時点で、すでに停電していました。</sys:String>
     <sys:String x:Key="EventMessagePowerRestored">商用電源が復旧しました。</sys:String>
     <sys:String x:Key="EventMessageBatteryLow">バッテリーが残量しきい値を下回りました。</sys:String>
     <sys:String x:Key="EventMessageBatteryCritical">UPSがシャットダウン切迫状態を報告しました。</sys:String>
