@@ -21,13 +21,41 @@ public interface IUpsSnapshotSink
     Task WriteAsync(UpsSnapshot snapshot, CancellationToken cancellationToken);
 }
 
+public sealed record UpsEventSinkFailure(Type SinkType, Exception Error);
+
+public sealed class UpsEventSinkWriteException : AggregateException
+{
+    internal UpsEventSinkWriteException(List<UpsEventSinkFailure> failures)
+        : base(
+            $"Failed to save a UPS event to {string.Join(", ", failures.Select(failure => failure.SinkType.Name))}.",
+            failures.Select(failure => failure.Error))
+    {
+        Failures = failures.AsReadOnly();
+    }
+
+    public IReadOnlyList<UpsEventSinkFailure> Failures { get; }
+}
+
 public sealed class CompositeUpsEventSink(params IUpsEventSink[] sinks) : IUpsEventSink
 {
     public async Task WriteAsync(UpsEvent upsEvent, CancellationToken cancellationToken)
     {
-        for (var i = 0; i < sinks.Length; i++)
+        List<UpsEventSinkFailure>? failures = null;
+        foreach (var sink in sinks)
         {
-            await sinks[i].WriteAsync(upsEvent, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await sink.WriteAsync(upsEvent, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                (failures ??= []).Add(new UpsEventSinkFailure(sink.GetType(), exception));
+            }
+        }
+
+        if (failures is not null)
+        {
+            throw new UpsEventSinkWriteException(failures);
         }
     }
 }
@@ -205,8 +233,13 @@ public sealed class UpsMonitorEngine : IAsyncDisposable
             {
                 await _eventSink.WriteAsync(upsEvent, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 MonitorError?.Invoke(exception);
             }
         }
