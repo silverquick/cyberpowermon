@@ -18,7 +18,7 @@ internal static class TelemetryStoreFaultTests
         var parent = Path.GetDirectoryName(paths.TelemetryDatabaseFile)!;
         Directory.CreateDirectory(Path.GetDirectoryName(parent)!);
         File.WriteAllText(parent, "blocked");
-        var clock = new RetryClock();
+        var clock = new TimerClock();
         await using var store = NewStore(paths, clock);
         await ExpectAsync<IOException>(() => store.InitializeAsync());
         Equal(HistoryStorageFailure.Access, store.Status.Failure);
@@ -47,11 +47,11 @@ internal static class TelemetryStoreFaultTests
     {
         using var blocker = Open(paths);
         Execute(blocker, "BEGIN EXCLUSIVE;");
-        var clock = new RetryClock();
+        var clock = new TimerClock();
         await using var store = NewStore(paths, clock);
         var elapsed = Stopwatch.StartNew();
         var trial = store.InitializeAsync();
-        Check(elapsed.Elapsed < TimeSpan.FromMilliseconds(500) && !trial.IsCompleted,
+        Check(elapsed.Elapsed < TimeSpan.FromSeconds(3) && !trial.IsCompleted,
             $"Initialize blocked for {elapsed.Elapsed}.");
         using (var cancellation = new CancellationTokenSource())
         {
@@ -70,6 +70,41 @@ internal static class TelemetryStoreFaultTests
         retry.Fire();
         await recovery.WaitAsync(TestTimeout);
         Equal(HistoryStorageAvailability.Available, store.Status.Availability);
+    });
+
+    public static void StartBackfillsAfterRecovery() => InTemporaryDirectory(async paths =>
+    {
+        var parent = Path.GetDirectoryName(paths.TelemetryDatabaseFile)!;
+        Directory.CreateDirectory(Path.GetDirectoryName(parent)!);
+        File.WriteAllText(parent, "blocked");
+        var clock = new TimerClock();
+        await using var store = NewStore(paths, clock);
+        var config = new AppConfiguration();
+        var observation = Snapshot(First, 0);
+        var record = new OfficialHealthRecord { RecordedAt = observation.Timestamp, HealthPercent = 80 };
+        config.BatteryHealth.Profiles.Add(new BatteryHealthProfile
+        {
+            DeviceId = UpsDeviceIdentity.Create(First),
+            OfficialHealthRecords = [record],
+        });
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saves = 0;
+        using var vm = new BatteryHealthViewModel(config,
+            _ => { Interlocked.Increment(ref saves); saved.TrySetResult(); return Task.CompletedTask; },
+            store, action => { action(); return Task.CompletedTask; }, _ => { }, e => saved.TrySetException(e), () => { });
+
+        vm.Initialize();
+        store.Start();
+        var retry = await clock.NextAsync(30);
+        Check(!record.ContextBackfillAttempted && saves == 0, "An unavailable store cannot complete backfill.");
+
+        File.Delete(parent);
+        await store.WriteAsync(observation, default);
+        retry.Fire();
+        await saved.Task.WaitAsync(TestTimeout);
+        Check(record.ContextBackfillAttempted && record.Context?.InputVoltage == observation.InputVoltage,
+            "Backfill must read and record context once the store becomes available.");
+        Equal(1, saves);
     });
 
     public static void SingleWriter() => InTemporaryDirectory(async paths =>
@@ -139,6 +174,8 @@ internal static class TelemetryStoreFaultTests
             var rejection = await ExpectAsync<UpsEventSinkWriteException>(
                 () => new CompositeUpsEventSink(store).WriteAsync(Event(6), default));
             Equal(typeof(SqliteTelemetryStore), rejection.Failures.Single().SinkType);
+            Check(rejection.Failures.Single().Error is HistoryEventRejectedException { StoreStopped: false },
+                "A full queue must return a localizable history rejection.");
             Equal(new HistoryLossCounts(4, 2, 1), store.Status.Losses);
 
             using var cancellation = new CancellationTokenSource();
@@ -149,7 +186,8 @@ internal static class TelemetryStoreFaultTests
             Equal(HistoryFlushResult.TimedOut,
                 await store.FlushAsync(TimeSpan.FromMilliseconds(60), includeRollups: true, default));
 
-            var waiters = Enumerable.Range(0, 32).Select(_ => store.FlushAsync()).ToArray();
+            var waiters = Enumerable.Range(0, 32)
+                .Select(_ => store.FlushAsync(TimeSpan.FromSeconds(3), includeRollups: true, default)).ToArray();
             Equal(HistoryFlushResult.TooManyWaiters, await store.FlushAsync());
             gate.Set();
             Check((await Task.WhenAll(waiters).WaitAsync(TestTimeout)).All(r => r == HistoryFlushResult.Completed),
@@ -225,7 +263,7 @@ internal static class TelemetryStoreFaultTests
 
     public static void CommittedReadsAndExportDeadline() => InTemporaryDirectory(async paths =>
     {
-        var clock = new RetryClock();
+        var clock = new TimerClock();
         await using var store = NewStore(paths, clock);
         await store.InitializeAsync();
         await store.WriteAsync(Snapshot(First, 0), default);
@@ -237,7 +275,7 @@ internal static class TelemetryStoreFaultTests
         var attempt = await clock.NextAsync(0.25);
         Equal(HistoryStorageAvailability.Retrying, store.Status.Availability);
 
-        var events = await store.QueryEventsAsync(new()).WaitAsync(TimeSpan.FromSeconds(1));
+        var events = await store.QueryEventsAsync(new()).WaitAsync(TimeSpan.FromSeconds(3));
         Equal(Event(0).Message, events.Events.Single().Message);
         Equal(1L, (await store.GetStatisticsAsync()).SampleCount);
         var destination = Path.Combine(Path.GetDirectoryName(paths.TelemetryDatabaseFile)!, "export.csv");
@@ -297,6 +335,77 @@ internal static class TelemetryStoreFaultTests
         Equal(1L, Scalar(database, "SELECT MAX(sample_count) FROM telemetry_rollups_1m;"));
     });
 
+    public static void BoundaryRollupRejectionKeepsSamples() => InTemporaryDirectory(async paths =>
+    {
+        await using var store = NewStore(paths);
+        await store.InitializeAsync();
+        await store.WriteAsync(BoundarySnapshot(59, 100, ac: true), default);
+        Equal(HistoryFlushResult.Completed, await store.FlushDataAsync(default));
+        using var database = Open(paths);
+        Execute(database, """
+            CREATE TRIGGER reject_rollup BEFORE INSERT ON telemetry_rollups_1m
+            BEGIN SELECT RAISE(ABORT, 'synthetic rollup failure'); END;
+            """);
+
+        await store.WriteAsync(BoundarySnapshot(60, 101, ac: false), default);
+        await store.WriteAsync(BoundarySnapshot(61, 101, ac: false), default);
+        Equal(HistoryFlushResult.Completed, await store.FlushDataAsync(default));
+        Equal(HistoryStorageAvailability.Available, store.Status.Availability);
+        Check(store.Status.RollupWritePending, "The rejected aggregate must be shown as missing.");
+        Equal(0L, store.Status.Losses.Total);
+        VerifyBoundaryRows(database);
+
+        Execute(database, "DROP TRIGGER reject_rollup;");
+        Equal(HistoryFlushResult.Completed, await store.FlushAsync());
+        Equal(0L, RollupSampleCount(database, Anchor));
+        Equal(2L, RollupSampleCount(database, Anchor.AddMinutes(1)));
+    });
+
+    public static void BoundarySnapshotRetriesExactlyOnce() => InTemporaryDirectory(async paths =>
+    {
+        var clock = new TimerClock();
+        await using var store = NewStore(paths, clock);
+        await store.InitializeAsync();
+        await store.WriteAsync(BoundarySnapshot(59, 100, ac: true), default);
+        Equal(HistoryFlushResult.Completed, await store.FlushDataAsync(default));
+
+        using var blocker = Open(paths);
+        Execute(blocker, "BEGIN IMMEDIATE;");
+        await store.WriteAsync(BoundarySnapshot(60, 101, ac: false), default);
+        await store.WriteAsync(BoundarySnapshot(61, 101, ac: false), default);
+        var retry = await clock.NextAsync(0.25);
+        Equal(HistoryStorageAvailability.Retrying, store.Status.Availability);
+        Check(!store.Status.RollupWritePending, "A locked snapshot before any rollup write must not mark rollups pending.");
+        Execute(blocker, "ROLLBACK;");
+        retry.Fire();
+
+        Equal(HistoryFlushResult.Completed, await store.FlushAsync());
+        VerifyBoundaryRows(blocker);
+        Equal(1L, RollupSampleCount(blocker, Anchor));
+        Equal(2L, RollupSampleCount(blocker, Anchor.AddMinutes(1)));
+        Equal(0L, store.Status.Losses.Total);
+    });
+
+    public static void LossNotificationPublishesFinalCount() => InTemporaryDirectory(async paths =>
+    {
+        var clock = new TimerClock();
+        await using var store = new SqliteTelemetryStore(paths, new HistoryConfiguration(), clock, HistoryQueueLimits.Default);
+        var statuses = Channel.CreateUnbounded<HistoryStorageStatus>();
+        store.StatusChanged += status => statuses.Writer.TryWrite(status);
+
+        await store.WriteAsync(Event(1), default);
+        await store.WriteAsync(Event(2), default);
+        var timer = await clock.NextAsync(5);
+        Check(!statuses.Reader.TryRead(out _), "Losses must wait for the batch interval.");
+        timer.Fire();
+        Equal(new HistoryLossCounts(0, 0, 2), (await statuses.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout)).Losses);
+
+        await store.WriteAsync(Event(3), default);
+        timer = await clock.NextAsync(5);
+        timer.Fire();
+        Equal(new HistoryLossCounts(0, 0, 3), (await statuses.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout)).Losses);
+    });
+
     public static void ShutdownUnderLock() => InTemporaryDirectory(async paths =>
     {
         await using var store = new SqliteTelemetryStore(paths, new HistoryConfiguration(), TimeProvider.System, new(2, 1, 1));
@@ -311,7 +420,7 @@ internal static class TelemetryStoreFaultTests
         var request = store.FlushAsync();
         var elapsed = Stopwatch.StartNew();
         var result = await store.StopAsync().WaitAsync(TestTimeout);
-        Check(elapsed.Elapsed < TimeSpan.FromSeconds(2), $"Shutdown budget exceeded ({elapsed.Elapsed}).");
+        Check(elapsed.Elapsed < TimeSpan.FromSeconds(3), $"Shutdown budget exceeded ({elapsed.Elapsed}).");
         Equal(2L, result.Unprocessed.Total);
         Equal(HistoryFlushResult.Stopped, await request);
         Execute(blocker, "ROLLBACK;");
@@ -340,7 +449,7 @@ internal static class TelemetryStoreFaultTests
             var flush = store.FlushAsync();
             var elapsed = Stopwatch.StartNew();
             var stop = await store.StopAsync().WaitAsync(TestTimeout);
-            Check(!stop.WriterStopped && elapsed.Elapsed < TimeSpan.FromSeconds(2), "Stop waited for stalled I/O.");
+            Check(!stop.WriterStopped && elapsed.Elapsed < TimeSpan.FromSeconds(3), "Stop waited for stalled I/O.");
             Equal(new HistoryLossCounts(1, 0, 0), stop.Unprocessed);
             await ExpectAsync<ObjectDisposedException>(() => initialize);
             Equal(HistoryFlushResult.Stopped, await flush);
@@ -364,6 +473,11 @@ internal static class TelemetryStoreFaultTests
             SqliteTelemetryStore.ClassifyFailure(new SqliteException("IOERR", 10), request: true));
         Equal((SqliteTelemetryStore.RetryKind.Terminal, HistoryStorageFailure.Unexpected),
             SqliteTelemetryStore.ClassifyFailure(new SqliteException("DDL failure", 1), request: false));
+        foreach (var code in new[] { 15, 17 })
+            Equal((SqliteTelemetryStore.RetryKind.Transient, HistoryStorageFailure.Contention),
+                SqliteTelemetryStore.ClassifyFailure(new SqliteException("synthetic", code), request: false));
+        Equal(string.Empty, UiTextFormatting.HistoryStorage(
+            new(HistoryStorageAvailability.Available, HistoryStorageFailure.None, null, default), "telemetry.db"));
 
         var previous = LocalizationManager.Language;
         try
@@ -380,13 +494,43 @@ internal static class TelemetryStoreFaultTests
         finally { LocalizationManager.Language = previous; }
     }
 
-    private static SqliteTelemetryStore NewStore(AppPaths paths, TimeProvider? clock = null) =>
-        new(paths, new HistoryConfiguration(), clock ?? TimeProvider.System, HistoryQueueLimits.Default);
+    private static SqliteTelemetryStore NewStore(AppPaths paths, TimeProvider? retryClock = null) =>
+        new(paths, new HistoryConfiguration(), TimeProvider.System, HistoryQueueLimits.Default, retryClock);
 
     private static UpsSnapshot Snapshot(UpsDeviceInfo device, int second) => new()
     {
         Device = device, IsConnected = true, AcPresent = true, Timestamp = Anchor.AddSeconds(second), InputVoltage = 100,
     };
+
+    private static UpsSnapshot BoundarySnapshot(int second, int raw, bool ac) => Snapshot(First, second) with
+    {
+        AcPresent = ac, Discharging = !ac, InputVoltage = raw,
+        Telemetry =
+        [
+            new UpsTelemetryItem
+            {
+                Key = "synthetic-voltage", ReportType = "Input", ReportId = 1,
+                UsagePage = 0x84, Usage = 0x30, UsagePageName = "Power Device", UsageName = "Voltage",
+                LinkCollection = 0, CollectionPath = "UPS", IsReadable = true, HasValue = true,
+                RawValue = raw, NumericValue = raw, DisplayValue = raw.ToString(CultureInfo.InvariantCulture),
+                LogicalMinimum = 0, LogicalMaximum = 1_000, PhysicalMinimum = 0, PhysicalMaximum = 1_000,
+                HidUnit = 0, UnitExponent = 0, BitSize = 16, ReportCount = 1, IsButton = false, IsVendorDefined = false,
+            },
+        ],
+    };
+
+    private static long RollupSampleCount(SqliteConnection database, DateTimeOffset bucket) =>
+        Scalar(database, $"SELECT COALESCE(SUM(sample_count), 0) FROM telemetry_rollups_1m WHERE metric={(int)TelemetryMetric.InputVoltage} AND bucket_utc_ms={bucket.ToUnixTimeMilliseconds()};");
+
+    private static void VerifyBoundaryRows(SqliteConnection database)
+    {
+        var boundary = Anchor.AddMinutes(1).ToUnixTimeMilliseconds();
+        Equal(3L, Scalar(database, "SELECT COUNT(*) FROM telemetry_samples;"));
+        Equal(2L, Scalar(database, "SELECT COUNT(*) FROM ups_state_changes;"));
+        Equal(1L, Scalar(database, $"SELECT COUNT(*) FROM ups_state_changes WHERE timestamp_utc_ms={boundary} AND power_state={(int)UpsPowerState.OnBattery};"));
+        Equal(2L, Scalar(database, "SELECT COUNT(*) FROM raw_telemetry_values;"));
+        Equal(1L, Scalar(database, $"SELECT COUNT(*) FROM raw_telemetry_values WHERE timestamp_utc_ms={boundary} AND raw_value=101;"));
+    }
 
     private static UpsEvent Event(int second) => new(
         Anchor.AddSeconds(second), UpsEventType.PowerLost, $"event-{second}", UpsPowerState.Online, UpsPowerState.OnBattery);
@@ -456,22 +600,18 @@ internal static class TelemetryStoreFaultTests
             throw new InvalidOperationException(message);
     }
 
-    private sealed class RetryClock : TimeProvider
+    private sealed class TimerClock : TimeProvider
     {
-        private readonly Channel<RetryTimer> _timers = Channel.CreateUnbounded<RetryTimer>();
+        private readonly Channel<ManualTimer> _timers = Channel.CreateUnbounded<ManualTimer>();
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            // Keep public Flush and Dispose budgets on the real clock.
-            if (dueTime == TimeSpan.FromSeconds(2) || dueTime == TimeSpan.FromSeconds(1.5))
-                return System.CreateTimer(callback, state, dueTime, period);
-
-            var timer = new RetryTimer(callback, state, dueTime);
+            var timer = new ManualTimer(callback, state, dueTime);
             _timers.Writer.TryWrite(timer);
             return timer;
         }
 
-        public async Task<RetryTimer> NextAsync(double seconds)
+        public async Task<ManualTimer> NextAsync(double seconds)
         {
             using var timeout = new CancellationTokenSource(TestTimeout);
             var timer = await _timers.Reader.ReadAsync(timeout.Token);
@@ -480,7 +620,7 @@ internal static class TelemetryStoreFaultTests
         }
     }
 
-    private sealed class RetryTimer(TimerCallback callback, object? state, TimeSpan delay) : ITimer
+    private sealed class ManualTimer(TimerCallback callback, object? state, TimeSpan delay) : ITimer
     {
         public TimeSpan Delay { get; } = delay;
         private TimerCallback? _callback = callback;

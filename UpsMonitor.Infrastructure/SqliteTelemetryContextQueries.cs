@@ -12,10 +12,14 @@ public sealed partial class SqliteTelemetryStore : IOfficialHealthContextSource
     /// 瞬間値は at の前後5分の最近傍サンプル(raw が無ければ1分ロールアップ)、
     /// 直前統計は保持が無期限の1分ロールアップから集計する。該当データが無い項目は null。
     /// </summary>
-    public async Task<OfficialHealthContext> QueryOfficialHealthContextAsync(
+    public Task<OfficialHealthContext> QueryOfficialHealthContextAsync(
         string deviceId,
         DateTimeOffset at,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() => QueryOfficialHealthContextCoreAsync(deviceId, at, cancellationToken), cancellationToken);
+
+    private async Task<OfficialHealthContext> QueryOfficialHealthContextCoreAsync(
+        string deviceId, DateTimeOffset at, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
         await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);

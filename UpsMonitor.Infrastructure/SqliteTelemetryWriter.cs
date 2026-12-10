@@ -9,10 +9,11 @@ public sealed partial class SqliteTelemetryStore
     private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(1.5);
     private const int MaximumFlushWaiters = 32;
-    private const int LossNotificationInterval = 32;
+    private static readonly TimeSpan LossNotificationInterval = TimeSpan.FromSeconds(5);
 
     private readonly object _gate = new();
     private readonly TimeProvider _clock;
+    private readonly TimeProvider _retryClock;
     private readonly HistoryQueueLimits _limits;
     private readonly LinkedList<HistoryWriteRequest> _queue = new();
     private readonly int[] _pendingCounts = new int[3];
@@ -34,6 +35,7 @@ public sealed partial class SqliteTelemetryStore
     private HistoryStorageStatus? _notification;
     private bool _notificationScheduled;
     private long _lastNotifiedLoss;
+    private ITimer? _lossNotificationTimer;
 
     internal Action? BeforeWriterOpen { get; init; }
     internal Task WriterCompletion
@@ -108,7 +110,7 @@ public sealed partial class SqliteTelemetryStore
             if (_observedDeviceId is null)
                 Lose(WriteKind.Event);
             else if (!Enqueue(new EventWriteRequest(upsEvent, _observedDeviceId)))
-                throw new InvalidOperationException("The history store cannot accept the event.");
+                throw new HistoryEventRejectedException(_status.Availability == HistoryStorageAvailability.Stopped);
         }
         return Task.CompletedTask;
     }
@@ -305,6 +307,10 @@ public sealed partial class SqliteTelemetryStore
             FinishInitialization(new ObjectDisposedException(nameof(SqliteTelemetryStore)));
             CompleteWaiters(HistoryFlushResult.Stopped);
             SetStoppedOnShutdown();
+            _lossNotificationTimer?.Dispose();
+            _lossNotificationTimer = null;
+            if (_status.Losses.Total != _lastNotifiedLoss)
+                ScheduleStatusNotification();
             return result;
         }
     }
@@ -405,7 +411,7 @@ public sealed partial class SqliteTelemetryStore
                 {
                     var writeFailure = error as WriteFailure;
                     var cause = writeFailure?.InnerException ?? error;
-                    var (kind, reason) = ClassifyFailure(cause, request is not null || rollupWaiters is not null);
+                    var (kind, reason) = ClassifyFailure(cause, request is not null || rollupWaiters is { Length: > 0 } || finalFlush);
                     bool report;
                     lock (_gate)
                     {
@@ -428,8 +434,6 @@ public sealed partial class SqliteTelemetryStore
 
                         if (rollupWaiters is not null)
                             FinishRollupWaiters(rollupWaiters, HistoryFlushResult.Unavailable);
-                        if ((rollupWaiters is not null || finalFlush) && _pendingRollups != 0)
-                            SetRollupWritePending(true);
 
                         if (connection is null)
                             FinishInitialization(cause);
@@ -520,7 +524,7 @@ public sealed partial class SqliteTelemetryStore
         {
             try
             {
-                await Task.Delay(delay, _clock, _stopSignal.Token).ConfigureAwait(false);
+                await Task.Delay(delay, _retryClock, _stopSignal.Token).ConfigureAwait(false);
                 return true;
             }
             catch (OperationCanceledException) when (_stopSignal.IsCancellationRequested)
@@ -544,7 +548,7 @@ public sealed partial class SqliteTelemetryStore
         {
             return sqlite.SqliteErrorCode switch
             {
-                5 or 6 => (RetryKind.Transient, HistoryStorageFailure.Contention),
+                5 or 6 or 15 or 17 => (RetryKind.Transient, HistoryStorageFailure.Contention),
                 10 when sqlite.SqliteExtendedErrorCode is 3850 or 2314 or 2826 or 5130 =>
                     (RetryKind.Transient, HistoryStorageFailure.Contention), // LOCK, RDLOCK, BLOCKED, SHMLOCK
                 10 => (RetryKind.Recoverable, HistoryStorageFailure.InputOutput),
@@ -689,9 +693,21 @@ public sealed partial class SqliteTelemetryStore
 
     private void NotifyLosses()
     {
-        var total = _status.Losses.Total;
-        if (total > 0 && (_lastNotifiedLoss == 0 || total - _lastNotifiedLoss >= LossNotificationInterval))
-            ScheduleStatusNotification();
+        if (_stopRequested || _status.Losses.Total == _lastNotifiedLoss || _lossNotificationTimer is not null)
+            return;
+
+        _lossNotificationTimer = _clock.CreateTimer(_ => PublishLosses(), null, LossNotificationInterval, Timeout.InfiniteTimeSpan);
+    }
+
+    private void PublishLosses()
+    {
+        lock (_gate)
+        {
+            _lossNotificationTimer?.Dispose();
+            _lossNotificationTimer = null;
+            if (!_stopRequested && _status.Losses.Total != _lastNotifiedLoss)
+                ScheduleStatusNotification();
+        }
     }
 
     private void ScheduleStatusNotification()

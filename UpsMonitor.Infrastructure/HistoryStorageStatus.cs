@@ -26,6 +26,12 @@ public sealed class HistoryReadUnavailableException(HistoryReadAvailability avai
     public HistoryReadAvailability Availability { get; } = availability;
 }
 
+public sealed class HistoryEventRejectedException(bool storeStopped)
+    : InvalidOperationException(storeStopped ? "The history store is stopped." : "The history write queue is full.")
+{
+    public bool StoreStopped { get; } = storeStopped;
+}
+
 public sealed record HistoryShutdownResult(
     bool WriterStopped, HistoryLossCounts Unprocessed, bool WriteInProgress, int PendingRollups);
 

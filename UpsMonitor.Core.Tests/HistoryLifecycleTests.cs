@@ -61,6 +61,28 @@ internal static class HistoryLifecycleTests
         vm.RefreshHistoryCommand.Execute(null); Check(calls.Count == 8, "manual refresh");
     }
 
+    public static void RecoveryRefreshesActiveHistory()
+    {
+        var ranges = new List<DateTimeOffset>();
+        var queries = Queries() with
+        {
+            History = (_, from, to, _, _) =>
+            {
+                ranges.Add(from);
+                return Task.FromResult(Result(from, to));
+            },
+        };
+        using var vm = new HistoryViewModel(queries, new(), e => throw e, () => Now);
+        vm.SelectedHistoryRange = vm.HistoryRangeOptions[4];
+        vm.SetSnapshot(Snapshot);
+        vm.RefreshAfterStorageRecovery();
+        Check(ranges.Count == 0, "a hidden History view should not reload.");
+        vm.SetActive(true);
+        vm.RefreshAfterStorageRecovery();
+        Check(ranges.SequenceEqual([Now.AddDays(-30), Now.AddDays(-30)]), "recovery reloads the selected range without a language change.");
+        Check(ReferenceEquals(vm.SelectedHistoryRange, vm.HistoryRangeOptions[4]), "recovery preserves the selected range.");
+    }
+
     // 設定タブで言語を切り替えて 5 秒以内に履歴へ戻ると、以前は次の定期更新まで旧言語の凡例と要約が残った。
     public static void HiddenLanguageSwitchRelocalizesOnReturn()
     {

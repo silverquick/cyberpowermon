@@ -28,12 +28,14 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
     }
 
     internal SqliteTelemetryStore(
-        AppPaths paths, HistoryConfiguration configuration, TimeProvider clock, HistoryQueueLimits limits)
+        AppPaths paths, HistoryConfiguration configuration, TimeProvider clock, HistoryQueueLimits limits,
+        TimeProvider? retryClock = null)
     {
         _databasePath = paths.TelemetryDatabaseFile;
         _rawRetention = TimeSpan.FromDays(configuration.RawRetentionDays);
         _rawUsageCheckpoint = TimeSpan.FromSeconds(configuration.RawUsageCheckpointSeconds);
         _clock = clock;
+        _retryClock = retryClock ?? clock;
         _limits = limits;
         var builder = new SqliteConnectionStringBuilder
         {
@@ -74,45 +76,68 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         var telemetry = UpsTelemetryValidator.Normalize(snapshot);
         var values = MetricValues(snapshot, telemetry);
         var bucket = timestampMilliseconds - (timestampMilliseconds % 60_000);
-        var closesBucket = _currentRollupBucket != -1 && bucket != _currentRollupBucket;
+        var saveClosingBucket = _activeRollups.Count != 0 && bucket != _currentRollupBucket;
         var stateChanged = !_lastStates.TryGetValue(deviceId, out var previousState) || previousState != state;
         var rawUpdates = new Dictionary<string, RawValueCheckpoint>();
+        var rollupRequestFailed = false;
+
+        void SaveSnapshot(SqliteTransaction transaction)
+        {
+            InsertSnapshot(connection, transaction, deviceId, timestampMilliseconds, snapshot, telemetry, state);
+            if (saveClosingBucket)
+            {
+                try
+                {
+                    SaveRollups(connection, transaction);
+                }
+                catch (SqliteException error) when (ClassifyFailure(error, request: true).Kind == RetryKind.Request)
+                {
+                    rollupRequestFailed = true;
+                    throw;
+                }
+            }
+
+            if (stateChanged)
+                InsertStateChange(connection, transaction, deviceId, timestampMilliseconds, state);
+
+            foreach (var item in snapshot.Telemetry)
+            {
+                if (!item.HasValue || item.NumericValue is not { } value || !double.IsFinite(value))
+                    continue;
+
+                var key = $"{deviceId}:{item.Key}";
+                var previous = rawUpdates.GetValueOrDefault(key) ?? _rawValueCheckpoints.GetValueOrDefault(key);
+                if (previous is not null && previous.NumericValue == value && previous.RawValue == item.RawValue &&
+                    snapshot.Timestamp - previous.Timestamp < _rawUsageCheckpoint)
+                    continue;
+
+                InsertRawValue(connection, transaction, deviceId, timestampMilliseconds, item, value);
+                rawUpdates[key] = new(value, item.RawValue, snapshot.Timestamp);
+            }
+        }
 
         try
         {
-            RunTransaction(connection, transaction =>
-            {
-                InsertSnapshot(connection, transaction, deviceId, timestampMilliseconds, snapshot, telemetry, state);
-                if (closesBucket)
-                    SaveRollups(connection, transaction);
-
-                if (stateChanged)
-                    InsertStateChange(connection, transaction, deviceId, timestampMilliseconds, state);
-
-                foreach (var item in snapshot.Telemetry)
-                {
-                    if (!item.HasValue || item.NumericValue is not { } value || !double.IsFinite(value))
-                        continue;
-
-                    var key = $"{deviceId}:{item.Key}";
-                    var previous = rawUpdates.GetValueOrDefault(key) ?? _rawValueCheckpoints.GetValueOrDefault(key);
-                    if (previous is not null && previous.NumericValue == value && previous.RawValue == item.RawValue &&
-                        snapshot.Timestamp - previous.Timestamp < _rawUsageCheckpoint)
-                        continue;
-
-                    InsertRawValue(connection, transaction, deviceId, timestampMilliseconds, item, value);
-                    rawUpdates[key] = new(value, item.RawValue, snapshot.Timestamp);
-                }
-            });
+            RunTransaction(connection, SaveSnapshot);
         }
-        catch (WriteFailure failure) when (closesBucket && failure.MayHaveCommitted)
+        catch (WriteFailure failure) when (rollupRequestFailed)
+        {
+            // A rejected minute must not block future samples at the boundary.
+            DiscardRollups();
+            if (!failure.RetrySafe)
+                throw;
+
+            saveClosingBucket = false;
+            RunTransaction(connection, SaveSnapshot);
+        }
+        catch (WriteFailure failure) when (saveClosingBucket && failure.MayHaveCommitted)
         {
             // The additive rollups may already have committed.
-            ClearRollups();
+            DiscardRollups();
             throw;
         }
 
-        if (closesBucket)
+        if (saveClosingBucket)
             ClearRollups();
         _currentRollupBucket = bucket;
         foreach (var (metric, value) in values)
@@ -237,9 +262,11 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         {
             RunTransaction(connection, transaction => SaveRollups(connection, transaction));
         }
-        catch (WriteFailure failure) when (failure.MayHaveCommitted)
+        catch (WriteFailure failure)
         {
-            ClearRollups();
+            SetRollupWritePending(true);
+            if (failure.MayHaveCommitted)
+                DiscardRollups();
             throw;
         }
         ClearRollups();
@@ -247,9 +274,14 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
 
     private void ClearRollups()
     {
+        DiscardRollups();
+        SetRollupWritePending(false);
+    }
+
+    private void DiscardRollups()
+    {
         _activeRollups.Clear();
         _pendingRollups = 0;
-        SetRollupWritePending(false);
     }
 
     private void SaveRollups(SqliteConnection connection, SqliteTransaction transaction)

@@ -121,6 +121,12 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         if (!_disposed && _active && _lastSnapshot is not null && _languageReloadPending) _ = RefreshHistoryAsync();
     }
 
+    internal void RefreshAfterStorageRecovery()
+    {
+        if (!_disposed && _active && _lastSnapshot is not null)
+            _ = RefreshHistoryAsync();
+    }
+
     public void SetWaitingState() => HistoryStatus = _queries is null ? L("HistoryUnavailable") : L("HistoryWaitingForUps");
     public void RefreshPeriodCost() => UpdatePeriodSummaries(_lastPeriodSummary);
 

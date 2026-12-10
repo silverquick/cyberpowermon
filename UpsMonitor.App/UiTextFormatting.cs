@@ -38,6 +38,9 @@ internal static class UiTextFormatting
 
     internal static string HistoryStorage(HistoryStorageStatus status, string path)
     {
+        if (status.Availability == HistoryStorageAvailability.Available && status.Losses.Total == 0 && !status.RollupWritePending)
+            return string.Empty;
+
         var headline = LocalizationManager.Get(status.Availability switch
         {
             HistoryStorageAvailability.Starting => "HistoryStoreStarting",
@@ -77,7 +80,15 @@ internal static class UiTextFormatting
                     ? "LocalHistoryStorage"
                     : "EventStorageDestination";
             var destination = LocalizationManager.Get(destinationKey);
-            return LocalizationManager.Format("EventStorageErrorDetailFormat", destination, failure.Error.Message);
+            var message = failure.Error switch
+            {
+                HistoryEventRejectedException { StoreStopped: false } => LocalizationManager.Get("HistoryEventQueueFull"),
+                HistoryEventRejectedException => LocalizationManager.Get("HistoryEventStoreStopped"),
+                ObjectDisposedException when failure.SinkType == typeof(SqliteTelemetryStore) =>
+                    LocalizationManager.Get("HistoryEventStoreStopped"),
+                _ => failure.Error.Message,
+            };
+            return LocalizationManager.Format("EventStorageErrorDetailFormat", destination, message);
         });
 
         return LocalizationManager.Get("EventStorageError") + Environment.NewLine

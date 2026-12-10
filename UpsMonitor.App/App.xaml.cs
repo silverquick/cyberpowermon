@@ -123,11 +123,21 @@ public partial class App : Application
         Task<HistoryShutdownResult>? historyShutdown = null;
         try
         {
-            historyShutdown = _historyStore?.StopAsync();
             var cleanupTask = Task.Run(async () =>
             {
-                var monitoringShutdown = _viewModel?.DisposeAsync().AsTask() ?? Task.CompletedTask;
-                await Task.WhenAll(monitoringShutdown, RecordHistoryShutdownAsync(historyShutdown)).ConfigureAwait(false);
+                var (monitoring, export) = _viewModel?.BeginShutdown() ?? (Task.CompletedTask, Task.CompletedTask);
+                try
+                {
+                    await monitoring.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // A slow or failed engine must not hold up the history drain.
+                }
+
+                var storeShutdown = _historyStore?.StopAsync();
+                Volatile.Write(ref historyShutdown, storeShutdown);
+                await Task.WhenAll(monitoring, export, RecordHistoryShutdownAsync(storeShutdown)).ConfigureAwait(false);
             });
 
             // The UI dispatcher is blocked here, so export shutdown waits only for its
@@ -141,8 +151,9 @@ public partial class App : Application
         {
             // A native write that outlived the drain budget still owns its connection.
             // Keep the single-instance mutex until the process exits in that case.
+            var storeShutdown = Volatile.Read(ref historyShutdown);
             if (_singleInstanceMutex is not null &&
-                (_historyStore is null || historyShutdown is { IsCompletedSuccessfully: true } && historyShutdown.Result.WriterStopped))
+                (_historyStore is null || storeShutdown is { IsCompletedSuccessfully: true } && storeShutdown.Result.WriterStopped))
             {
                 try
                 {

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Windows;
@@ -36,6 +37,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _lastError = string.Empty;
     private string _historyStorageText = string.Empty;
     private HistoryStorageAvailability _historyStorageAvailability;
+    private long? _lastStorageRecoveryTabRefresh;
     private string _telemetryCountText = string.Empty;
     private IReadOnlyList<UpsTelemetryViewModel> _telemetryItems = [];
     private UpsSnapshot? _lastSnapshot;
@@ -325,6 +327,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        var (monitoring, export) = BeginShutdown();
+        await Task.WhenAll(monitoring, export).ConfigureAwait(false);
+    }
+
+    internal (Task Monitoring, Task Export) BeginShutdown()
+    {
         var exportShutdown = Exports.DisposeAsync().AsTask();
         Settings.Dispose();
         BatteryHealth.Dispose();
@@ -340,7 +348,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             _historyStore.StatusChanged -= OnHistoryStorageStatusChanged;
         }
 
-        await Task.WhenAll(_engine.DisposeAsync().AsTask(), exportShutdown).ConfigureAwait(false);
+        return (_engine.DisposeAsync().AsTask(), exportShutdown);
     }
 
     private void OnSnapshotUpdated(UpsSnapshot snapshot) =>
@@ -403,9 +411,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             if (previous == _historyStorageAvailability || _historyStorageAvailability != HistoryStorageAvailability.Available)
                 return;
 
-            History.RefreshIfActive();
-            Analytics.RefreshIfActive();
-            if (_isWindowVisible && _selectedNavigationIndex == LogsIndex)
+            History.RefreshAfterStorageRecovery();
+            if (!_isWindowVisible || _selectedNavigationIndex is not (AnalyticsIndex or LogsIndex))
+                return;
+            if (_lastStorageRecoveryTabRefresh is { } last && Stopwatch.GetElapsedTime(last) < TimeSpan.FromSeconds(10))
+                return;
+
+            _lastStorageRecoveryTabRefresh = Stopwatch.GetTimestamp();
+            if (_selectedNavigationIndex == AnalyticsIndex)
+                Analytics.RefreshIfActive();
+            else
                 Logs.SetActive(true);
         });
 
