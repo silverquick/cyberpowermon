@@ -387,7 +387,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         });
 
     private void OnMonitorError(Exception exception) =>
-        _ = _dispatcher.InvokeAsync(() => LastError = exception.Message);
+        _ = _dispatcher.InvokeAsync(() => LastError = exception is UpsEventSinkWriteException sinkFailure
+            ? UiTextFormatting.EventStorageError(sinkFailure)
+            : exception.Message);
 
     private void OnHistoryStorageError(Exception exception) =>
         _ = _dispatcher.InvokeAsync(() => LastError = LocalizationManager.Format("HistoryStorageErrorFormat", exception.Message));
