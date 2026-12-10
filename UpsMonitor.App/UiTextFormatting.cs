@@ -36,6 +36,37 @@ internal static class UiTextFormatting
 
     internal static string EstimatedCost(double cost) => LocalizationManager.Format("EstimatedCostFormat", cost);
 
+    internal static string HistoryStorage(HistoryStorageStatus status, string path)
+    {
+        var headline = LocalizationManager.Get(status.Availability switch
+        {
+            HistoryStorageAvailability.Starting => "HistoryStoreStarting",
+            HistoryStorageAvailability.Available => "HistoryStoreAvailable",
+            HistoryStorageAvailability.Retrying => "HistoryStoreRetrying",
+            _ => "HistoryStoreStopped",
+        });
+
+        var reasonKey = status.Failure switch
+        {
+            HistoryStorageFailure.Contention => "HistoryStoreContention",
+            HistoryStorageFailure.Access => "HistoryStoreAccess",
+            HistoryStorageFailure.Capacity => "HistoryStoreCapacity",
+            HistoryStorageFailure.InputOutput => "HistoryStoreInputOutput",
+            HistoryStorageFailure.Corrupt => "HistoryStoreCorrupt",
+            HistoryStorageFailure.UnsupportedSchema => "HistoryStoreUnsupportedSchema",
+            HistoryStorageFailure.Unexpected => "HistoryStoreUnexpected",
+            _ => null,
+        };
+        if (reasonKey is not null)
+            headline = LocalizationManager.Format("HistoryStoreWithReasonFormat", headline, LocalizationManager.Get(reasonKey), path);
+        if (status.RollupWritePending)
+            headline += $"  {LocalizationManager.Get("HistoryStoreRollupsPending")}";
+
+        var losses = status.Losses;
+        return losses.Total == 0 ? headline : $"{headline}  {LocalizationManager.Format(
+            "HistoryStoreLossFormat", losses.Snapshots, losses.HealthObservations, losses.Events)}";
+    }
+
     internal static string EventStorageError(UpsEventSinkWriteException exception)
     {
         var details = exception.Failures.Select(failure =>

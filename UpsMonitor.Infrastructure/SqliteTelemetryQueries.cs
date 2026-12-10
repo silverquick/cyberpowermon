@@ -28,16 +28,13 @@ public sealed partial class SqliteTelemetryStore
         WeeklyPatternMetric metric,
         CancellationToken cancellationToken = default)
     {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
         if (to <= from)
         {
             throw new ArgumentOutOfRangeException(nameof(to));
         }
 
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);
 
         return await QueryWeeklyPatternAsync(
             connection,
@@ -56,7 +53,6 @@ public sealed partial class SqliteTelemetryStore
         int maximumPoints = 720,
         CancellationToken cancellationToken = default)
     {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
         if (to <= from)
         {
@@ -68,9 +64,7 @@ public sealed partial class SqliteTelemetryStore
             throw new ArgumentOutOfRangeException(nameof(maximumPoints));
         }
 
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);
 
         var fromMilliseconds = from.ToUniversalTime().ToUnixTimeMilliseconds();
         var toMilliseconds = to.ToUniversalTime().ToUnixTimeMilliseconds();
@@ -157,10 +151,7 @@ public sealed partial class SqliteTelemetryStore
     public async Task<TelemetryDatabaseStatistics> GetStatisticsAsync(
         CancellationToken cancellationToken = default)
     {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT
@@ -1001,16 +992,13 @@ public sealed partial class SqliteTelemetryStore
         double electricityRatePerKwh,
         CancellationToken cancellationToken = default)
     {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
         if (to <= from)
         {
             throw new ArgumentOutOfRangeException(nameof(to));
         }
 
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);
 
         return await QueryEnergyReportsAsync(
             connection,
@@ -1178,10 +1166,7 @@ public sealed partial class SqliteTelemetryStore
         double highVoltageSurgeThreshold = 105.0,
         CancellationToken cancellationToken = default)
     {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);
 
         var fromMs = from.ToUniversalTime().ToUnixTimeMilliseconds();
         var toMs = to.ToUniversalTime().ToUnixTimeMilliseconds();

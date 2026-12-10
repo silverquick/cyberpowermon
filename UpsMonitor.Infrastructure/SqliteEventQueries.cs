@@ -27,10 +27,7 @@ public sealed partial class SqliteTelemetryStore
     public async Task<EventQueryResult> QueryEventsAsync(EventQuery query, CancellationToken cancellationToken = default)
     {
         query = query.Snapshot();
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: false, cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = SavedEventQuerySql;
         BindEventQuery(command, query);

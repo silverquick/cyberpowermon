@@ -34,6 +34,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _statusAccent = "#64748B";
     private string _lastUpdateText = string.Empty;
     private string _lastError = string.Empty;
+    private string _historyStorageText = string.Empty;
+    private HistoryStorageAvailability _historyStorageAvailability;
     private string _telemetryCountText = string.Empty;
     private IReadOnlyList<UpsTelemetryViewModel> _telemetryItems = [];
     private UpsSnapshot? _lastSnapshot;
@@ -156,7 +158,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         LocalizationManager.LanguageChanged += OnLanguageChanged;
         if (_historyStore is not null)
         {
-            _historyStore.StorageError += OnHistoryStorageError;
+            _historyStore.StatusChanged += OnHistoryStorageStatusChanged;
+            _historyStorageAvailability = RefreshHistoryStorageStatus();
         }
         BatteryHealth.Initialize();
         ApplyWaitingState();
@@ -249,6 +252,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string StatusAccent { get => _statusAccent; private set => SetField(ref _statusAccent, value); }
     public string LastUpdateText { get => _lastUpdateText; private set => SetField(ref _lastUpdateText, value); }
     public string LastError { get => _lastError; private set => SetField(ref _lastError, value); }
+    public string HistoryStorageText { get => _historyStorageText; private set => SetField(ref _historyStorageText, value); }
     public string TelemetryCountText { get => _telemetryCountText; private set => SetField(ref _telemetryCountText, value); }
     public IReadOnlyList<UpsTelemetryViewModel> TelemetryItems { get => _telemetryItems; private set => SetField(ref _telemetryItems, value); }
 
@@ -321,7 +325,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Exports.DisposeAsync().ConfigureAwait(false);
+        var exportShutdown = Exports.DisposeAsync().AsTask();
         Settings.Dispose();
         BatteryHealth.Dispose();
         Logs.Dispose();
@@ -333,10 +337,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         LocalizationManager.LanguageChanged -= OnLanguageChanged;
         if (_historyStore is not null)
         {
-            _historyStore.StorageError -= OnHistoryStorageError;
+            _historyStore.StatusChanged -= OnHistoryStorageStatusChanged;
         }
 
-        await _engine.DisposeAsync();
+        await Task.WhenAll(_engine.DisposeAsync().AsTask(), exportShutdown).ConfigureAwait(false);
     }
 
     private void OnSnapshotUpdated(UpsSnapshot snapshot) =>
@@ -391,11 +395,33 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             ? UiTextFormatting.EventStorageError(sinkFailure)
             : exception.Message);
 
-    private void OnHistoryStorageError(Exception exception) =>
-        _ = _dispatcher.InvokeAsync(() => LastError = LocalizationManager.Format("HistoryStorageErrorFormat", exception.Message));
+    private void OnHistoryStorageStatusChanged(HistoryStorageStatus status) =>
+        _ = _dispatcher.InvokeAsync(() =>
+        {
+            var previous = _historyStorageAvailability;
+            _historyStorageAvailability = RefreshHistoryStorageStatus();
+            if (previous == _historyStorageAvailability || _historyStorageAvailability != HistoryStorageAvailability.Available)
+                return;
+
+            History.RefreshIfActive();
+            Analytics.RefreshIfActive();
+            if (_isWindowVisible && _selectedNavigationIndex == LogsIndex)
+                Logs.SetActive(true);
+        });
+
+    private HistoryStorageAvailability RefreshHistoryStorageStatus()
+    {
+        if (_historyStore is not { } store)
+            return HistoryStorageAvailability.Stopped;
+
+        var status = store.Status;
+        HistoryStorageText = UiTextFormatting.HistoryStorage(status, store.DatabasePath);
+        return status.Availability;
+    }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
+        RefreshHistoryStorageStatus();
         Settings.RefreshLanguage(LocalizationManager.CurrentLanguageCode);
         OnPropertyChanged(nameof(SelectedLanguageCode));
         History.RefreshLanguage(refresh: false);

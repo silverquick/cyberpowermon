@@ -341,12 +341,18 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         catch (OperationCanceledException) when (refreshCancellation.IsCancellationRequested)
         {
         }
+        catch (HistoryReadUnavailableException)
+        {
+            if (IsCurrent())
+                HistoryStatus = L("HistoryStoreReadUnavailable");
+        }
         catch (Exception exception)
         {
             if (IsCurrent())
             {
                 HistoryStatus = LocalizationManager.Format("HistoryLoadErrorFormat", exception.Message);
-                _onError(new InvalidOperationException(HistoryStatus, exception));
+                if (exception is not Microsoft.Data.Sqlite.SqliteException)
+                    _onError(new InvalidOperationException(HistoryStatus, exception));
             }
         }
         finally

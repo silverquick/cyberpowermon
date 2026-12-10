@@ -80,7 +80,6 @@ public partial class App : Application
 
         _eventSink = new FileUpsEventSink(paths);
         _historyStore = new SqliteTelemetryStore(paths, configuration.History);
-        var historyInitTask = _historyStore.InitializeAsync();
 
         IUpsEventSink eventSink = new CompositeUpsEventSink(_eventSink, _historyStore);
         var engine = new UpsMonitorEngine(
@@ -97,14 +96,7 @@ public partial class App : Application
             _viewModel.SetStartupError(LocalizationManager.Format("ConfigurationLoadErrorFormat", configurationError.Message));
         }
 
-        _ = historyInitTask.ContinueWith(task =>
-        {
-            if (task.IsFaulted && task.Exception is { } ex)
-            {
-                var msg = ex.InnerException?.Message ?? ex.Message;
-                _viewModel.SetStartupError(LocalizationManager.Format("HistoryStorageErrorFormat", msg));
-            }
-        }, TaskScheduler.FromCurrentSynchronizationContext());
+        _historyStore.Start();
 
         var window = new MainWindow { DataContext = _viewModel };
         MainWindow = window;
@@ -128,19 +120,14 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Task<HistoryShutdownResult>? historyShutdown = null;
         try
         {
+            historyShutdown = _historyStore?.StopAsync();
             var cleanupTask = Task.Run(async () =>
             {
-                if (_viewModel is not null)
-                {
-                    await _viewModel.DisposeAsync().ConfigureAwait(false);
-                }
-
-                if (_historyStore is not null)
-                {
-                    await _historyStore.DisposeAsync().ConfigureAwait(false);
-                }
+                var monitoringShutdown = _viewModel?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+                await Task.WhenAll(monitoringShutdown, RecordHistoryShutdownAsync(historyShutdown)).ConfigureAwait(false);
             });
 
             // The UI dispatcher is blocked here, so export shutdown waits only for its
@@ -152,7 +139,10 @@ public partial class App : Application
         }
         finally
         {
-            if (_singleInstanceMutex is not null)
+            // A native write that outlived the drain budget still owns its connection.
+            // Keep the single-instance mutex until the process exits in that case.
+            if (_singleInstanceMutex is not null &&
+                (_historyStore is null || historyShutdown is { IsCompletedSuccessfully: true } && historyShutdown.Result.WriterStopped))
             {
                 try
                 {
@@ -169,5 +159,25 @@ public partial class App : Application
             _eventSink?.Dispose();
             base.OnExit(e);
         }
+    }
+
+    private static async Task RecordHistoryShutdownAsync(Task<HistoryShutdownResult>? historyShutdown)
+    {
+        if (historyShutdown is null)
+            return;
+
+        var result = await historyShutdown.ConfigureAwait(false);
+        if (result.WriterStopped && result.Unprocessed.Total == 0 && result.PendingRollups == 0)
+            return;
+
+        try
+        {
+            File.AppendAllText("error.log",
+                $"[{DateTime.Now}] History shutdown: pending snapshots={result.Unprocessed.Snapshots}, " +
+                $"health={result.Unprocessed.HealthObservations}, events={result.Unprocessed.Events}, " +
+                $"write in progress={result.WriteInProgress}, rollup rows={result.PendingRollups}.\n");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

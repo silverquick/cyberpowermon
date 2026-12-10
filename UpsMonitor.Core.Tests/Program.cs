@@ -6,6 +6,18 @@ using UpsMonitor.Infrastructure;
 var tests = new (string Name, Action Run)[]
 {
     ("Settings and battery disposal during save ignores completion", SettingsHealthLifecycleTests.DisposalDuringSave),
+    ("SQLite history recovers from a blocked parent path with backoff", TelemetryStoreFaultTests.ParentPathRecovery),
+    ("SQLite history initialization returns immediately while locked and recovers", TelemetryStoreFaultTests.LockedStartup),
+    ("SQLite history start, initialize, flush and dispose share one writer", TelemetryStoreFaultTests.SingleWriter),
+    ("SQLite history queue priority, captured devices, loss counts and bounded flush", TelemetryStoreFaultTests.QueuePriorityAndFlush),
+    ("SQLite history leaves corrupt and unsupported databases intact", TelemetryStoreFaultTests.CorruptAndUnsupportedArePreserved),
+    ("SQLite history rolls back a failed schema migration", TelemetryStoreFaultTests.FailedMigrationRollsBack),
+    ("SQLite history reads committed records and protects exports during writer contention", TelemetryStoreFaultTests.CommittedReadsAndExportDeadline),
+    ("SQLite history drops a rejected row and continues writing", TelemetryStoreFaultTests.RequestConstraintDoesNotBlockFollowingWrites),
+    ("SQLite history rollup failures leave saved events and raw exports available", TelemetryStoreFaultTests.PendingRollupsDoNotBlockRawExport),
+    ("SQLite history shutdown is bounded during persistent contention", TelemetryStoreFaultTests.ShutdownUnderLock),
+    ("SQLite history shutdown fences a late native operation", TelemetryStoreFaultTests.ShutdownDuringStalledOpen),
+    ("SQLite history classifies transient and terminal failures and localizes its status", TelemetryStoreFaultTests.ClassifiesAndLocalizesFailures),
     ("Settings notification webhook and disposal", SettingsHealthLifecycleTests.NotificationWebhookAndDisposal),
     ("Battery record validation models and editor language", SettingsHealthLifecycleTests.RecordsContextModelsAndValidation),
     ("Battery SQLite context backfill and failed save preserves editor", SettingsHealthLifecycleTests.ContextBackfillAndFailedRecordSave),

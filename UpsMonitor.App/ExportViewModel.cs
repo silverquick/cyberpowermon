@@ -67,6 +67,19 @@ public sealed class ExportViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             if (!_disposed) ExportStatus = LocalizationManager.Get("ExportCancelled");
         }
+        catch (HistoryExportUnavailableException exception)
+        {
+            if (!_disposed)
+            {
+                var reason = LocalizationManager.Get(exception.Result switch
+                {
+                    HistoryFlushResult.TimedOut => "HistoryExportWaitTimedOut",
+                    HistoryFlushResult.TooManyWaiters => "HistoryStoreContention",
+                    _ => "HistoryStoreReadUnavailable",
+                });
+                ExportStatus = LocalizationManager.Format("ExportFailed", reason);
+            }
+        }
         catch (Exception exception)
         {
             if (!_disposed)

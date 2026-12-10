@@ -118,7 +118,9 @@ public sealed class LogsViewModel : INotifyPropertyChanged, IDisposable
         {
             if (_request == request && !_disposed)
             {
-                _status = LocalizationManager.Format("HistoryStorageErrorFormat", exception.Message);
+                _status = exception is HistoryReadUnavailableException
+                    ? LocalizationManager.Get("HistoryStoreReadUnavailable")
+                    : LocalizationManager.Format("HistoryStorageErrorFormat", exception.Message);
                 Changed(nameof(Status));
             }
         }

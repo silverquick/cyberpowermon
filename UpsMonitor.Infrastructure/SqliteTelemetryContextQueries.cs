@@ -17,11 +17,8 @@ public sealed partial class SqliteTelemetryStore : IOfficialHealthContextSource
         DateTimeOffset at,
         CancellationToken cancellationToken = default)
     {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
-        await FlushAsync(cancellationToken).ConfigureAwait(false);
-        await using var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await OpenReadConnectionAsync(includeRollups: true, cancellationToken).ConfigureAwait(false);
 
         var atMs = at.ToUniversalTime().ToUnixTimeMilliseconds();
         var context = new OfficialHealthContext();
