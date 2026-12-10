@@ -659,7 +659,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
         LocalizeEventType(upsEvent.Type),
         upsEvent.Type switch
         {
-            UpsEventType.PowerLost or UpsEventType.BatteryLow or UpsEventType.RuntimeLow => "#F59E0B",
+            UpsEventType.PowerLost or UpsEventType.PowerOutageObserved or UpsEventType.BatteryLow or UpsEventType.RuntimeLow => "#F59E0B",
             UpsEventType.BatteryCritical or UpsEventType.OverloadDetected => "#EF4444",
             UpsEventType.PowerRestored => "#22C55E",
             UpsEventType.UpsReconnected => "#3B82F6",
@@ -669,6 +669,7 @@ public sealed class HistoryViewModel : INotifyPropertyChanged, IDisposable
     private static string LocalizeEventType(UpsEventType type) => L(type switch
     {
         UpsEventType.PowerLost => "EventPowerLost",
+        UpsEventType.PowerOutageObserved => "EventPowerOutageObserved",
         UpsEventType.PowerRestored => "EventPowerRestored",
         UpsEventType.BatteryLow => "EventBatteryLow",
         UpsEventType.BatteryCritical => "EventBatteryCritical",

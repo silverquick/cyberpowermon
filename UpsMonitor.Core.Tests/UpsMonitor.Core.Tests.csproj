@@ -21,6 +21,7 @@
     <Compile Include="..\UpsMonitor.App\UiTextFormatting.cs" Link="UiTextFormatting.cs" />
     <Compile Include="..\UpsMonitor.App\ExportShutdown.cs" Link="ExportShutdown.cs" />
     <Compile Include="..\UpsMonitor.App\UpsEventViewModel.cs" Link="UpsEventViewModel.cs" />
+    <Compile Include="..\UpsMonitor.App\UpsEventIntegrationRoutes.cs" Link="UpsEventIntegrationRoutes.cs" />
   </ItemGroup>
 
   <PropertyGroup>
