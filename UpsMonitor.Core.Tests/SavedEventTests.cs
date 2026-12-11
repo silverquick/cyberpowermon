@@ -107,6 +107,7 @@ internal static class SavedEventTests
         await store.FlushAsync();
         await store.DisposeAsync();
         await using var reopened = new SqliteTelemetryStore(paths, new HistoryConfiguration());
+        await reopened.InitializeAsync();
         Check((await reopened.QueryEventsAsync(new())).Events.Count == 2, "reopen without a connected UPS");
         Check((await reopened.QueryEventsAsync(new() { DeviceId = UpsDeviceIdentity.Create(Device) })).Events.Single().Message == "synthetic-0", "device isolation");
         Check((await reopened.QueryEventsAsync(new() { DeviceId = "' OR 1=1 --" })).Events.Count == 0, "parameterized device");

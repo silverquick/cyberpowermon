@@ -13,9 +13,12 @@ internal sealed record HistoryQueries
 
     internal static HistoryQueries? FromStore(SqliteTelemetryStore? store) => store is null ? null : new()
     {
-        History = (device, from, to, metrics, token) => store.QueryHistoryAsync(device, from, to, metrics, cancellationToken: token),
-        Statistics = store.GetStatisticsAsync,
-        Energy = store.QueryEnergyReportsAsync,
-        Trouble = store.QueryPowerTroubleSummaryAsync,
+        History = (device, from, to, metrics, token) =>
+            Task.Run(() => store.QueryHistoryAsync(device, from, to, metrics, cancellationToken: token), token),
+        Statistics = token => Task.Run(() => store.GetStatisticsAsync(token), token),
+        Energy = (device, from, to, period, rate, token) =>
+            Task.Run(() => store.QueryEnergyReportsAsync(device, from, to, period, rate, token), token),
+        Trouble = (device, from, to, low, high, token) =>
+            Task.Run(() => store.QueryPowerTroubleSummaryAsync(device, from, to, low, high, token), token),
     };
 }

@@ -117,8 +117,8 @@ internal static class EventSinkTests
             "Expected the aggregate to include both original exceptions.");
 
         CheckLocalizedError(failure,
-            [$"日別イベントログ：{failure.InnerExceptions[0].Message}", $"ローカル履歴DB：{failure.InnerExceptions[1].Message}"],
-            [$"Daily event log: {failure.InnerExceptions[0].Message}", $"Local history database: {failure.InnerExceptions[1].Message}"]);
+            [$"日別イベントログ：{failure.InnerExceptions[0].Message}", "ローカル履歴DB：履歴ストアが停止しています"],
+            [$"Daily event log: {failure.InnerExceptions[0].Message}", "Local history database: The history store is stopped"]);
     });
 
     public static void UnknownSinkName() => VerifyUnknownSinkNameAsync().GetAwaiter().GetResult();

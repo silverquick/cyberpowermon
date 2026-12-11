@@ -36,6 +36,40 @@ internal static class UiTextFormatting
 
     internal static string EstimatedCost(double cost) => LocalizationManager.Format("EstimatedCostFormat", cost);
 
+    internal static string HistoryStorage(HistoryStorageStatus status, string path)
+    {
+        if (status.Availability == HistoryStorageAvailability.Available && status.Losses.Total == 0 && !status.RollupWritePending)
+            return string.Empty;
+
+        var headline = LocalizationManager.Get(status.Availability switch
+        {
+            HistoryStorageAvailability.Starting => "HistoryStoreStarting",
+            HistoryStorageAvailability.Available => "HistoryStoreAvailable",
+            HistoryStorageAvailability.Retrying => "HistoryStoreRetrying",
+            _ => "HistoryStoreStopped",
+        });
+
+        var reasonKey = status.Failure switch
+        {
+            HistoryStorageFailure.Contention => "HistoryStoreContention",
+            HistoryStorageFailure.Access => "HistoryStoreAccess",
+            HistoryStorageFailure.Capacity => "HistoryStoreCapacity",
+            HistoryStorageFailure.InputOutput => "HistoryStoreInputOutput",
+            HistoryStorageFailure.Corrupt => "HistoryStoreCorrupt",
+            HistoryStorageFailure.UnsupportedSchema => "HistoryStoreUnsupportedSchema",
+            HistoryStorageFailure.Unexpected => "HistoryStoreUnexpected",
+            _ => null,
+        };
+        if (reasonKey is not null)
+            headline = LocalizationManager.Format("HistoryStoreWithReasonFormat", headline, LocalizationManager.Get(reasonKey), path);
+        if (status.RollupWritePending)
+            headline += $"  {LocalizationManager.Get("HistoryStoreRollupsPending")}";
+
+        var losses = status.Losses;
+        return losses.Total == 0 ? headline : $"{headline}  {LocalizationManager.Format(
+            "HistoryStoreLossFormat", losses.Snapshots, losses.HealthObservations, losses.Events)}";
+    }
+
     internal static string EventStorageError(UpsEventSinkWriteException exception)
     {
         var details = exception.Failures.Select(failure =>
@@ -46,7 +80,15 @@ internal static class UiTextFormatting
                     ? "LocalHistoryStorage"
                     : "EventStorageDestination";
             var destination = LocalizationManager.Get(destinationKey);
-            return LocalizationManager.Format("EventStorageErrorDetailFormat", destination, failure.Error.Message);
+            var message = failure.Error switch
+            {
+                HistoryEventRejectedException { StoreStopped: false } => LocalizationManager.Get("HistoryEventQueueFull"),
+                HistoryEventRejectedException => LocalizationManager.Get("HistoryEventStoreStopped"),
+                ObjectDisposedException when failure.SinkType == typeof(SqliteTelemetryStore) =>
+                    LocalizationManager.Get("HistoryEventStoreStopped"),
+                _ => failure.Error.Message,
+            };
+            return LocalizationManager.Format("EventStorageErrorDetailFormat", destination, message);
         });
 
         return LocalizationManager.Get("EventStorageError") + Environment.NewLine

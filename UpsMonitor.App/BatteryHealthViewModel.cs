@@ -19,6 +19,8 @@ public sealed class BatteryHealthViewModel : INotifyPropertyChanged, IDisposable
     private readonly Action<Exception> _onError;
     private readonly Action _reapply;
     private bool _disposed;
+    private bool _initialized;
+    private bool _initialBackfillStarted;
     private UpsSnapshot? _lastSnapshot;
     private UpsTelemetry? _lastTelemetry;
     private string SettingsStatus { set { if (!_disposed) _setStatus(value); } }
@@ -36,7 +38,34 @@ public sealed class BatteryHealthViewModel : INotifyPropertyChanged, IDisposable
         RecordOfficialHealthCommand=new AsyncRelayCommand(RecordOfficialHealthAsync,SetCommandError);
     }
     public event PropertyChangedEventHandler? PropertyChanged;
-    public void Initialize() { if (_disposed) return; MigrateLegacyOfficialRecords(); _ = BackfillOfficialContextsAsync(); }
+    public void Initialize()
+    {
+        if (_disposed || _initialized) return;
+        _initialized = true;
+        MigrateLegacyOfficialRecords();
+        if (_historyStore is null) return;
+
+        _historyStore.StatusChanged += OnHistoryStorageStatusChanged;
+        StartInitialBackfill();
+    }
+
+    private void OnHistoryStorageStatusChanged(HistoryStorageStatus status)
+    {
+        // A writer retry can follow the first successful schema preparation before notifications are delivered.
+        if (_historyStore?.ReadAvailability == HistoryReadAvailability.Available)
+            _ = _dispatch(StartInitialBackfill);
+    }
+
+    private void StartInitialBackfill()
+    {
+        if (_disposed || _initialBackfillStarted || _historyStore?.ReadAvailability != HistoryReadAvailability.Available)
+            return;
+
+        _initialBackfillStarted = true;
+        _historyStore.StatusChanged -= OnHistoryStorageStatusChanged;
+        _ = BackfillOfficialContextsAsync();
+    }
+
     public void SetSnapshot(UpsSnapshot snapshot, UpsTelemetry telemetry)
     { _lastSnapshot=snapshot; _lastTelemetry=telemetry; OnPropertyChanged(nameof(OfficialRecordDateEnd)); }
     public void RefreshModelIfDue()
@@ -52,7 +81,12 @@ public sealed class BatteryHealthViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(BaselineInstructionText));
         RefreshOfficialEditor(FindHealthProfile(_lastSnapshot?.Device));
     }
-    public void Dispose() => _disposed=true;
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_historyStore is not null)
+            _historyStore.StatusChanged -= OnHistoryStorageStatusChanged;
+    }
     private void SetCommandError(Exception exception) { if (!_disposed) _onError(exception); }
     private void ApplySnapshot(UpsSnapshot snapshot) { if (!_disposed) _reapply(); }
     private double? _officialRecordPercent;

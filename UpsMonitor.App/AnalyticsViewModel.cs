@@ -31,7 +31,9 @@ public sealed class AnalyticsViewModel : INotifyPropertyChanged, IDisposable
     private CancellationTokenSource? _analyticsRefreshCancellation;
 
     public AnalyticsViewModel(SqliteTelemetryStore? store, Action<Exception> onError, Action<Exception>? onCommandError = null)
-        : this(store is null ? null : store.QueryWeeklyPatternAsync, onError, onCommandError: onCommandError) { }
+        : this(store is null ? null : (device, from, to, metric, token) =>
+            Task.Run(() => store.QueryWeeklyPatternAsync(device, from, to, metric, token), token),
+            onError, onCommandError: onCommandError) { }
 
     internal AnalyticsViewModel(
         Func<string, DateTimeOffset, DateTimeOffset, WeeklyPatternMetric, CancellationToken, Task<WeeklyPatternResult>>? query,
@@ -227,12 +229,18 @@ public sealed class AnalyticsViewModel : INotifyPropertyChanged, IDisposable
         catch (OperationCanceledException) when (refreshCancellation.IsCancellationRequested)
         {
         }
+        catch (HistoryReadUnavailableException)
+        {
+            if (!_disposed && ReferenceEquals(_analyticsRefreshCancellation, refreshCancellation))
+                AnalyticsStatus = L("HistoryStoreReadUnavailable");
+        }
         catch (Exception exception)
         {
             if (!_disposed && ReferenceEquals(_analyticsRefreshCancellation, refreshCancellation))
             {
                 AnalyticsStatus = LocalizationManager.Format("HistoryLoadErrorFormat", exception.Message);
-                _onError(new InvalidOperationException(AnalyticsStatus, exception));
+                if (exception is not Microsoft.Data.Sqlite.SqliteException)
+                    _onError(new InvalidOperationException(AnalyticsStatus, exception));
             }
         }
         finally

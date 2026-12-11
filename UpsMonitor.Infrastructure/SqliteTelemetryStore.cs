@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using UpsMonitor.Core;
 
@@ -15,312 +14,196 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
     private readonly string _connectionString;
     private readonly TimeSpan _rawRetention;
     private readonly TimeSpan _rawUsageCheckpoint;
-    private readonly Channel<HistoryWriteRequest> _writeQueue = Channel.CreateUnbounded<HistoryWriteRequest>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly string _readConnectionString;
     private readonly Dictionary<(string DeviceId, TelemetryMetric Metric), RollupAccumulator> _activeRollups = [];
     private readonly Dictionary<string, RawValueCheckpoint> _rawValueCheckpoints = [];
     private readonly Dictionary<string, BatteryHealthObservation> _healthCheckpoints = [];
     private readonly Dictionary<string, UpsPowerState> _lastStates = [];
-    private readonly object _initLock = new();
-    private Task? _initTask;
     private long _currentRollupBucket = -1;
-    private SqliteConnection? _writeConnection;
-    private Task? _writerTask;
     private DateTimeOffset _lastCleanup = DateTimeOffset.MinValue;
-    private string? _lastDeviceId;
-    private volatile bool _initialized;
-    private bool _disposed;
 
     public SqliteTelemetryStore(AppPaths paths, HistoryConfiguration configuration)
+        : this(paths, configuration, TimeProvider.System, HistoryQueueLimits.Default)
+    {
+    }
+
+    internal SqliteTelemetryStore(
+        AppPaths paths, HistoryConfiguration configuration, TimeProvider clock, HistoryQueueLimits limits,
+        TimeProvider? retryClock = null)
     {
         _databasePath = paths.TelemetryDatabaseFile;
         _rawRetention = TimeSpan.FromDays(configuration.RawRetentionDays);
         _rawUsageCheckpoint = TimeSpan.FromSeconds(configuration.RawUsageCheckpointSeconds);
-        _connectionString = new SqliteConnectionStringBuilder
+        _clock = clock;
+        _retryClock = retryClock ?? clock;
+        _limits = limits;
+        var builder = new SqliteConnectionStringBuilder
         {
             DataSource = _databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Pooling = true,
-            DefaultTimeout = 5,
-        }.ToString();
+            Pooling = false,
+            DefaultTimeout = 1,
+        };
+        _connectionString = builder.ToString();
+        builder.Mode = SqliteOpenMode.ReadOnly;
+        builder.Pooling = true;
+        _readConnectionString = builder.ToString();
     }
-
-    public event Action<Exception>? StorageError;
 
     public string DatabasePath => _databasePath;
     internal string ConnectionString => _connectionString;
 
-    public Task InitializeAsync(CancellationToken cancellationToken = default)
+    private void WriteRequest(SqliteConnection connection, HistoryWriteRequest request)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        lock (_initLock)
+        switch (request)
         {
-            _initTask ??= InitializeCoreAsync(CancellationToken.None);
-        }
-
-        return _initTask;
-    }
-
-    private async Task InitializeCoreAsync(CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_databasePath)!);
-        _writeConnection = new SqliteConnection(_connectionString);
-        await _writeConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await ExecuteSchemaAsync(_writeConnection, cancellationToken).ConfigureAwait(false);
-        _initialized = true;
-        _writerTask = Task.Run(ProcessWriteQueueAsync);
-    }
-
-    public Task WriteAsync(UpsSnapshot snapshot, CancellationToken cancellationToken)
-    {
-        Queue(new SnapshotWriteRequest(snapshot), cancellationToken);
-        return Task.CompletedTask;
-    }
-
-    public Task WriteAsync(UpsEvent upsEvent, CancellationToken cancellationToken)
-    {
-        Queue(new EventWriteRequest(upsEvent), cancellationToken);
-        return Task.CompletedTask;
-    }
-
-    public Task RecordBatteryHealthAsync(
-        BatteryHealthObservation observation,
-        CancellationToken cancellationToken = default)
-    {
-        Queue(new HealthWriteRequest(observation), cancellationToken);
-        return Task.CompletedTask;
-    }
-
-    public async Task FlushAsync(CancellationToken cancellationToken = default)
-    {
-        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Queue(new FlushWriteRequest(completion), cancellationToken);
-        await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _writeQueue.Writer.TryComplete();
-        if (_initTask is not null)
-        {
-            try
-            {
-                await _initTask.ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
-
-        if (_writerTask is not null)
-        {
-            try
-            {
-                await _writerTask.ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
-
-        if (_writeConnection is not null)
-        {
-            await _writeConnection.DisposeAsync().ConfigureAwait(false);
+            case SnapshotWriteRequest snapshot:
+                WriteSnapshot(connection, snapshot.Snapshot, snapshot.DeviceId);
+                break;
+            case EventWriteRequest upsEvent:
+                RunTransaction(connection, transaction => WriteEvent(connection, transaction, upsEvent));
+                break;
+            case HealthWriteRequest health:
+                WriteHealth(connection, health.Observation);
+                break;
         }
     }
 
-    private void Queue(HistoryWriteRequest request, CancellationToken cancellationToken)
+    private void WriteSnapshot(SqliteConnection connection, UpsSnapshot snapshot, string deviceId)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_writeQueue.Writer.TryWrite(request))
-        {
-            throw new InvalidOperationException("The telemetry history write queue is closed.");
-        }
-    }
-
-    private void EnsureInitialized()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_initialized)
-        {
-            throw new InvalidOperationException("The telemetry history store has not been initialized.");
-        }
-    }
-
-    private async Task EnsureInitializedAsync(CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        Task initTask;
-        lock (_initLock)
-        {
-            initTask = _initTask ??= InitializeCoreAsync(CancellationToken.None);
-        }
-
-        await initTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task ProcessWriteQueueAsync()
-    {
-        try
-        {
-            await foreach (var request in _writeQueue.Reader.ReadAllAsync().ConfigureAwait(false))
-            {
-                try
-                {
-                    switch (request)
-                    {
-                        case SnapshotWriteRequest snapshot:
-                            await WriteSnapshotCoreAsync(snapshot.Snapshot).ConfigureAwait(false);
-                            break;
-                        case EventWriteRequest upsEvent:
-                            await WriteEventCoreAsync(upsEvent.Event).ConfigureAwait(false);
-                            break;
-                        case HealthWriteRequest health:
-                            await WriteHealthCoreAsync(health.Observation).ConfigureAwait(false);
-                            break;
-                        case FlushWriteRequest flush:
-                            await FlushActiveRollupsAsync(_writeConnection!, null).ConfigureAwait(false);
-                            flush.Completion.TrySetResult();
-                            break;
-                    }
-                }
-                catch (Exception exception)
-                {
-                    if (request is FlushWriteRequest flush)
-                    {
-                        flush.Completion.TrySetException(exception);
-                    }
-
-                    StorageError?.Invoke(exception);
-                }
-            }
-
-            await FlushActiveRollupsAsync(_writeConnection!, null).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            StorageError?.Invoke(exception);
-        }
-    }
-
-    private async Task WriteSnapshotCoreAsync(UpsSnapshot snapshot)
-    {
-        var connection = _writeConnection!;
-        var deviceId = snapshot.Device is { } device
-            ? UpsDeviceIdentity.Create(device)
-            : _lastDeviceId;
-        if (deviceId is null)
-        {
-            return;
-        }
-
-        _lastDeviceId = deviceId;
         var timestampMilliseconds = snapshot.Timestamp.ToUniversalTime().ToUnixTimeMilliseconds();
         var state = UpsPowerStateEvaluator.Evaluate(snapshot);
         var telemetry = UpsTelemetryValidator.Normalize(snapshot);
         var values = MetricValues(snapshot, telemetry);
-
-        await using var transaction = connection.BeginTransaction();
-        await InsertSnapshotAsync(
-            connection,
-            transaction,
-            deviceId,
-            timestampMilliseconds,
-            snapshot,
-            telemetry,
-            state).ConfigureAwait(false);
-
         var bucket = timestampMilliseconds - (timestampMilliseconds % 60_000);
-        if (_currentRollupBucket != -1 && bucket != _currentRollupBucket)
+        var saveClosingBucket = _activeRollups.Count != 0 && bucket != _currentRollupBucket;
+        var stateChanged = !_lastStates.TryGetValue(deviceId, out var previousState) || previousState != state;
+        var rawUpdates = new Dictionary<string, RawValueCheckpoint>();
+        var rollupRequestFailed = false;
+
+        void SaveSnapshot(SqliteTransaction transaction)
         {
-            await FlushActiveRollupsAsync(connection, transaction).ConfigureAwait(false);
-            _currentRollupBucket = bucket;
-        }
-        else if (_currentRollupBucket == -1)
-        {
-            _currentRollupBucket = bucket;
+            rawUpdates.Clear();
+            InsertSnapshot(connection, transaction, deviceId, timestampMilliseconds, snapshot, telemetry, state);
+            if (saveClosingBucket)
+            {
+                try
+                {
+                    SaveRollups(connection, transaction);
+                }
+                catch (SqliteException error) when (ClassifyFailure(error, request: true).Kind == RetryKind.Request)
+                {
+                    rollupRequestFailed = true;
+                    throw;
+                }
+            }
+
+            if (stateChanged)
+                InsertStateChange(connection, transaction, deviceId, timestampMilliseconds, state);
+
+            foreach (var item in snapshot.Telemetry)
+            {
+                if (!item.HasValue || item.NumericValue is not { } value || !double.IsFinite(value))
+                    continue;
+
+                var key = $"{deviceId}:{item.Key}";
+                var previous = rawUpdates.GetValueOrDefault(key) ?? _rawValueCheckpoints.GetValueOrDefault(key);
+                if (previous is not null && previous.NumericValue == value && previous.RawValue == item.RawValue &&
+                    snapshot.Timestamp - previous.Timestamp < _rawUsageCheckpoint)
+                    continue;
+
+                InsertRawValue(connection, transaction, deviceId, timestampMilliseconds, item, value);
+                rawUpdates[key] = new(value, item.RawValue, snapshot.Timestamp);
+            }
         }
 
+        try
+        {
+            RunTransaction(connection, SaveSnapshot);
+        }
+        catch (WriteFailure failure) when (rollupRequestFailed)
+        {
+            // A rejected minute must not block future samples at the boundary.
+            DiscardRollups();
+            if (!failure.RetrySafe)
+                throw;
+
+            saveClosingBucket = false;
+            RunTransaction(connection, SaveSnapshot);
+        }
+        catch (WriteFailure failure) when (saveClosingBucket && failure.MayHaveCommitted)
+        {
+            // The additive rollups may already have committed.
+            DiscardRollups();
+            throw;
+        }
+
+        if (saveClosingBucket)
+            ClearRollups();
+        _currentRollupBucket = bucket;
         foreach (var (metric, value) in values)
         {
             if (value is not { } numericValue)
-            {
                 continue;
-            }
 
             var key = (deviceId, metric);
             if (_activeRollups.TryGetValue(key, out var accumulator))
-            {
                 accumulator.Add(numericValue, timestampMilliseconds);
-            }
             else
-            {
-                _activeRollups[key] = new RollupAccumulator(
-                    deviceId,
-                    bucket,
-                    metric,
-                    numericValue,
-                    timestampMilliseconds);
-            }
+                _activeRollups[key] = new RollupAccumulator(deviceId, bucket, metric, numericValue, timestampMilliseconds);
         }
+        _pendingRollups = _activeRollups.Count;
 
-        if (!_lastStates.TryGetValue(deviceId, out var previousState) || previousState != state)
-        {
-            await InsertStateChangeAsync(
-                connection,
-                transaction,
-                deviceId,
-                timestampMilliseconds,
-                state).ConfigureAwait(false);
+        if (stateChanged)
             _lastStates[deviceId] = state;
-        }
-
-        foreach (var item in snapshot.Telemetry)
-        {
-            if (!item.HasValue || item.NumericValue is not { } value || !double.IsFinite(value))
-            {
-                continue;
-            }
-
-            var checkpointKey = $"{deviceId}:{item.Key}";
-            var changed = !_rawValueCheckpoints.TryGetValue(checkpointKey, out var previous)
-                || previous.NumericValue != value
-                || previous.RawValue != item.RawValue;
-            var checkpointDue = previous is null
-                || snapshot.Timestamp - previous.Timestamp >= _rawUsageCheckpoint;
-            if (!changed && !checkpointDue)
-            {
-                continue;
-            }
-
-            await InsertRawValueAsync(
-                connection,
-                transaction,
-                deviceId,
-                timestampMilliseconds,
-                item,
-                value).ConfigureAwait(false);
-            _rawValueCheckpoints[checkpointKey] = new(value, item.RawValue, snapshot.Timestamp);
-        }
-
-        await transaction.CommitAsync().ConfigureAwait(false);
-
-        if (snapshot.Timestamp - _lastCleanup >= TimeSpan.FromHours(1))
-        {
-            await CleanupAsync(connection, snapshot.Timestamp).ConfigureAwait(false);
-            _lastCleanup = snapshot.Timestamp;
-        }
+        foreach (var (key, checkpoint) in rawUpdates)
+            _rawValueCheckpoints[key] = checkpoint;
     }
 
-    private static async Task InsertSnapshotAsync(
+    private void RunTransaction(SqliteConnection connection, Action<SqliteTransaction> write)
+    {
+        CheckWriteDeadline();
+        SqliteTransaction transaction;
+        try
+        {
+            transaction = connection.BeginTransaction();
+        }
+        catch (Exception error)
+        {
+            // The request has issued no SQL.
+            throw new WriteFailure(error, retrySafe: true, mayHaveCommitted: false);
+        }
+
+        var committing = false;
+        try
+        {
+            write(transaction);
+            CheckWriteDeadline();
+            committing = true;
+            transaction.Commit();
+        }
+        catch (Exception error)
+        {
+            var rolledBack = false;
+            try
+            {
+                transaction.Rollback();
+                rolledBack = true;
+                transaction.Dispose();
+            }
+            catch (Exception rollbackError) when (rollbackError is SqliteException or InvalidOperationException)
+            {
+                // The worker closes the connection when rollback cannot be confirmed.
+                // Preserve the original error for classification.
+            }
+
+            throw new WriteFailure(error, rolledBack, committing && !rolledBack);
+        }
+
+        transaction.Dispose();
+    }
+
+    private void InsertSnapshot(
         SqliteConnection connection,
         SqliteTransaction transaction,
         string deviceId,
@@ -329,7 +212,7 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         UpsTelemetry telemetry,
         UpsPowerState state)
     {
-        await using var command = connection.CreateCommand();
+        using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             INSERT OR REPLACE INTO telemetry_samples (
@@ -368,80 +251,88 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         AddNullable(command, "$shutdownImminent", BooleanValue(snapshot.ShutdownImminent));
         AddNullable(command, "$overload", BooleanValue(snapshot.Overload));
         AddNullable(command, "$boost", BooleanValue(snapshot.Boost));
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        ExecuteWrite(command);
     }
 
-    private async Task FlushActiveRollupsAsync(
-        SqliteConnection connection,
-        SqliteTransaction? transaction)
+    private void FlushActiveRollups(SqliteConnection connection)
     {
         if (_activeRollups.Count == 0)
-        {
             return;
-        }
-
-        var ownsTransaction = transaction is null;
-        var activeTx = transaction;
-        if (ownsTransaction)
-        {
-            activeTx = connection.BeginTransaction();
-        }
 
         try
         {
-            foreach (var acc in _activeRollups.Values)
-            {
-                await using var command = connection.CreateCommand();
-                command.Transaction = activeTx;
-                command.CommandText = """
-                    INSERT INTO telemetry_rollups_1m (
-                        device_id, bucket_utc_ms, metric, minimum, maximum, value_sum,
-                        sample_count, last_value, last_timestamp_utc_ms)
-                    VALUES ($device, $bucket, $metric, $min, $max, $sum, $count, $lastVal, $lastTime)
-                    ON CONFLICT(device_id, bucket_utc_ms, metric) DO UPDATE SET
-                        minimum = MIN(minimum, excluded.minimum),
-                        maximum = MAX(maximum, excluded.maximum),
-                        value_sum = value_sum + excluded.value_sum,
-                        sample_count = sample_count + excluded.sample_count,
-                        last_value = excluded.last_value,
-                        last_timestamp_utc_ms = excluded.last_timestamp_utc_ms;
-                    """;
-                command.Parameters.AddWithValue("$device", acc.DeviceId);
-                command.Parameters.AddWithValue("$bucket", acc.BucketUtcMs);
-                command.Parameters.AddWithValue("$metric", (int)acc.Metric);
-                command.Parameters.AddWithValue("$min", acc.Minimum);
-                command.Parameters.AddWithValue("$max", acc.Maximum);
-                command.Parameters.AddWithValue("$sum", acc.ValueSum);
-                command.Parameters.AddWithValue("$count", acc.SampleCount);
-                command.Parameters.AddWithValue("$lastVal", acc.LastValue);
-                command.Parameters.AddWithValue("$lastTime", acc.LastTimestampUtcMs);
-                await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-            }
-
-            if (ownsTransaction && activeTx is not null)
-            {
-                await activeTx.CommitAsync().ConfigureAwait(false);
-            }
+            RunTransaction(connection, transaction => SaveRollups(connection, transaction));
         }
-        finally
+        catch (WriteFailure failure)
         {
-            if (ownsTransaction && activeTx is not null)
-            {
-                await activeTx.DisposeAsync().ConfigureAwait(false);
-            }
+            SetRollupWritePending(true);
+            if (failure.MayHaveCommitted)
+                DiscardRollups();
+            throw;
+        }
+        ClearRollups();
+    }
 
-            _activeRollups.Clear();
+    private void ClearRollups()
+    {
+        DiscardRollups();
+        SetRollupWritePending(false);
+    }
+
+    private void DiscardRollups()
+    {
+        _activeRollups.Clear();
+        _pendingRollups = 0;
+    }
+
+    private void SaveRollups(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        foreach (var acc in _activeRollups.Values)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO telemetry_rollups_1m (
+                    device_id, bucket_utc_ms, metric, minimum, maximum, value_sum,
+                    sample_count, last_value, last_timestamp_utc_ms)
+                VALUES ($device, $bucket, $metric, $min, $max, $sum, $count, $lastVal, $lastTime)
+                ON CONFLICT(device_id, bucket_utc_ms, metric) DO UPDATE SET
+                    minimum = MIN(minimum, excluded.minimum),
+                    maximum = MAX(maximum, excluded.maximum),
+                    value_sum = value_sum + excluded.value_sum,
+                    sample_count = sample_count + excluded.sample_count,
+                    last_value = excluded.last_value,
+                    last_timestamp_utc_ms = excluded.last_timestamp_utc_ms;
+                """;
+            command.Parameters.AddWithValue("$device", acc.DeviceId);
+            command.Parameters.AddWithValue("$bucket", acc.BucketUtcMs);
+            command.Parameters.AddWithValue("$metric", (int)acc.Metric);
+            command.Parameters.AddWithValue("$min", acc.Minimum);
+            command.Parameters.AddWithValue("$max", acc.Maximum);
+            command.Parameters.AddWithValue("$sum", acc.ValueSum);
+            command.Parameters.AddWithValue("$count", acc.SampleCount);
+            command.Parameters.AddWithValue("$lastVal", acc.LastValue);
+            command.Parameters.AddWithValue("$lastTime", acc.LastTimestampUtcMs);
+            try
+            {
+                ExecuteWrite(command);
+            }
+            catch (SqliteException)
+            {
+                SetRollupWritePending(true);
+                throw;
+            }
         }
     }
 
-    private static async Task InsertStateChangeAsync(
+    private void InsertStateChange(
         SqliteConnection connection,
         SqliteTransaction transaction,
         string deviceId,
         long timestampMilliseconds,
         UpsPowerState state)
     {
-        await using var command = connection.CreateCommand();
+        using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO ups_state_changes (device_id, timestamp_utc_ms, power_state)
@@ -450,10 +341,10 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         command.Parameters.AddWithValue("$device", deviceId);
         command.Parameters.AddWithValue("$timestamp", timestampMilliseconds);
         command.Parameters.AddWithValue("$state", (int)state);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        ExecuteWrite(command);
     }
 
-    private static async Task InsertRawValueAsync(
+    private void InsertRawValue(
         SqliteConnection connection,
         SqliteTransaction transaction,
         string deviceId,
@@ -461,7 +352,7 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         UpsTelemetryItem item,
         double value)
     {
-        await using var command = connection.CreateCommand();
+        using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO raw_telemetry_values (
@@ -486,32 +377,29 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
         command.Parameters.AddWithValue("$name", item.UsageName);
         command.Parameters.AddWithValue("$collection", item.CollectionPath);
         command.Parameters.AddWithValue("$vendorDefined", item.IsVendorDefined ? 1 : 0);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        ExecuteWrite(command);
     }
 
-    private async Task WriteEventCoreAsync(UpsEvent upsEvent)
+    private void WriteEvent(SqliteConnection connection, SqliteTransaction transaction, EventWriteRequest request)
     {
-        if (_lastDeviceId is null)
-        {
-            return;
-        }
-
-        await using var command = _writeConnection!.CreateCommand();
+        var upsEvent = request.Event;
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO ups_events (
                 device_id, timestamp_utc_ms, event_type, message, previous_state, current_state)
             VALUES ($device, $timestamp, $type, $message, $previous, $current);
             """;
-        command.Parameters.AddWithValue("$device", _lastDeviceId);
+        command.Parameters.AddWithValue("$device", request.DeviceId);
         command.Parameters.AddWithValue("$timestamp", upsEvent.Timestamp.ToUniversalTime().ToUnixTimeMilliseconds());
         command.Parameters.AddWithValue("$type", (int)upsEvent.Type);
         command.Parameters.AddWithValue("$message", upsEvent.Message);
         command.Parameters.AddWithValue("$previous", (int)upsEvent.PreviousState);
         command.Parameters.AddWithValue("$current", (int)upsEvent.CurrentState);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        ExecuteWrite(command);
     }
 
-    private async Task WriteHealthCoreAsync(BatteryHealthObservation observation)
+    private void WriteHealth(SqliteConnection connection, BatteryHealthObservation observation)
     {
         var shouldWrite = !_healthCheckpoints.TryGetValue(observation.DeviceId, out var previous)
             || !HealthEquivalent(previous, observation)
@@ -521,40 +409,49 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
             return;
         }
 
-        await using var command = _writeConnection!.CreateCommand();
-        command.CommandText = """
-            INSERT INTO battery_health_observations (
-                device_id, timestamp_utc_ms, health_percent, relative_performance_percent,
-                status, method, confidence, anchor_source, vendor_category, replacement_status)
-            VALUES (
-                $device, $timestamp, $health, $relative,
-                $status, $method, $confidence, $source, $category, $replacement);
-            """;
-        command.Parameters.AddWithValue("$device", observation.DeviceId);
-        command.Parameters.AddWithValue("$timestamp", observation.Timestamp.ToUniversalTime().ToUnixTimeMilliseconds());
-        AddNullable(command, "$health", observation.HealthPercent);
-        AddNullable(command, "$relative", observation.RelativePerformancePercent);
-        command.Parameters.AddWithValue("$status", (int)observation.Status);
-        command.Parameters.AddWithValue("$method", (int)observation.Method);
-        command.Parameters.AddWithValue("$confidence", (int)observation.Confidence);
-        AddNullable(command, "$source", observation.AnchorSource);
-        command.Parameters.AddWithValue("$category", (int)observation.VendorCategory);
-        command.Parameters.AddWithValue("$replacement", (int)observation.ReplacementStatus);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        RunTransaction(connection, transaction =>
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO battery_health_observations (
+                    device_id, timestamp_utc_ms, health_percent, relative_performance_percent,
+                    status, method, confidence, anchor_source, vendor_category, replacement_status)
+                VALUES (
+                    $device, $timestamp, $health, $relative,
+                    $status, $method, $confidence, $source, $category, $replacement);
+                """;
+            command.Parameters.AddWithValue("$device", observation.DeviceId);
+            command.Parameters.AddWithValue("$timestamp", observation.Timestamp.ToUniversalTime().ToUnixTimeMilliseconds());
+            AddNullable(command, "$health", observation.HealthPercent);
+            AddNullable(command, "$relative", observation.RelativePerformancePercent);
+            command.Parameters.AddWithValue("$status", (int)observation.Status);
+            command.Parameters.AddWithValue("$method", (int)observation.Method);
+            command.Parameters.AddWithValue("$confidence", (int)observation.Confidence);
+            AddNullable(command, "$source", observation.AnchorSource);
+            command.Parameters.AddWithValue("$category", (int)observation.VendorCategory);
+            command.Parameters.AddWithValue("$replacement", (int)observation.ReplacementStatus);
+            ExecuteWrite(command);
+        });
         _healthCheckpoints[observation.DeviceId] = observation;
     }
 
-    private async Task CleanupAsync(SqliteConnection connection, DateTimeOffset now)
+    private void MaybeCleanup(SqliteConnection connection, DateTimeOffset now)
     {
+        if (ShutdownExpired || now - _lastCleanup < TimeSpan.FromHours(1))
+            return;
+
+        // A retention failure never retries the already committed request.
         var cutoff = (now - _rawRetention).ToUniversalTime().ToUnixTimeMilliseconds();
-        await using var command = connection.CreateCommand();
+        using var command = connection.CreateCommand();
         command.CommandText = """
             DELETE FROM telemetry_samples WHERE timestamp_utc_ms < $cutoff;
             DELETE FROM raw_telemetry_values WHERE timestamp_utc_ms < $cutoff;
             PRAGMA wal_checkpoint(PASSIVE);
             """;
         command.Parameters.AddWithValue("$cutoff", cutoff);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        ExecuteWrite(command);
+        _lastCleanup = now;
     }
 
     private static IReadOnlyDictionary<TelemetryMetric, double?> MetricValues(
@@ -603,56 +500,79 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
     private static void AddNullable(SqliteCommand command, string name, object? value) =>
         command.Parameters.AddWithValue(name, value ?? DBNull.Value);
 
-    private static async Task ExecuteSchemaAsync(
-        SqliteConnection connection,
-        CancellationToken cancellationToken)
+    private void ExecuteWrite(SqliteCommand command)
     {
-        await using (var pragmaCommand = connection.CreateCommand())
+        CheckWriteDeadline();
+        command.ExecuteNonQuery();
+    }
+
+    private void ExecuteSchema(SqliteConnection connection)
+    {
+        CheckSchemaVersion(ReadSchemaVersion(connection));
+        using (var pragma = connection.CreateCommand())
         {
-            pragmaCommand.CommandText = """
-                PRAGMA journal_mode=WAL;
+            pragma.CommandText = "PRAGMA busy_timeout=200; PRAGMA journal_mode=WAL;";
+            ExecuteWrite(pragma);
+            pragma.CommandText = """
                 PRAGMA synchronous=NORMAL;
                 PRAGMA foreign_keys=ON;
-                PRAGMA busy_timeout=5000;
                 PRAGMA cache_size=-20000;
                 PRAGMA mmap_size=268435456;
                 PRAGMA temp_store=MEMORY;
                 """;
-            await pragmaCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            ExecuteWrite(pragma);
         }
 
-        long currentVersion = 0;
-        await using (var versionCommand = connection.CreateCommand())
+        CheckWriteDeadline();
+        using var transaction = connection.BeginTransaction();
+        var version = ReadSchemaVersion(connection, transaction);
+        CheckSchemaVersion(version);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        if (version == 0)
+            CreateSchema(command);
+        else if (version == 1)
         {
-            versionCommand.CommandText = "PRAGMA user_version;";
-            var result = await versionCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            if (result is not null and not DBNull)
-            {
-                currentVersion = Convert.ToInt64(result, CultureInfo.InvariantCulture);
-            }
-        }
-
-        if (currentVersion == 1)
-        {
-            // 既存ユーザー(スキーマv1)向け: v2で追加されたインデックスのみを後付けで作成する
-            // 軽量マイグレーション。フルDDL(CREATE TABLE群)は既存テーブルがあるため再実行不要。
-            await using var migrationCommand = connection.CreateCommand();
-            migrationCommand.CommandText = """
+            command.CommandText = """
                 CREATE INDEX IF NOT EXISTS ix_telemetry_samples_time
                     ON telemetry_samples(timestamp_utc_ms);
                 CREATE INDEX IF NOT EXISTS ix_raw_values_time
                     ON raw_telemetry_values(timestamp_utc_ms);
                 PRAGMA user_version=2;
                 """;
-            await migrationCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            ExecuteWrite(command);
         }
 
-        if (currentVersion >= 1)
-        {
-            return;
-        }
+        command.CommandText = """
+            SELECT * FROM telemetry_samples LIMIT 0;
+            SELECT * FROM raw_telemetry_values LIMIT 0;
+            SELECT * FROM telemetry_rollups_1m LIMIT 0;
+            SELECT * FROM ups_events LIMIT 0;
+            SELECT * FROM ups_state_changes LIMIT 0;
+            SELECT * FROM battery_health_observations LIMIT 0;
+            """;
+        ExecuteWrite(command);
+        CheckWriteDeadline();
+        transaction.Commit();
+    }
 
-        await using var command = connection.CreateCommand();
+    private long ReadSchemaVersion(SqliteConnection connection, SqliteTransaction? transaction = null)
+    {
+        CheckWriteDeadline();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private static void CheckSchemaVersion(long version)
+    {
+        if (version is < 0 or > 2)
+            throw new UnsupportedHistorySchema(version);
+    }
+
+    private void CreateSchema(SqliteCommand command)
+    {
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS telemetry_samples (
                 id INTEGER PRIMARY KEY,
@@ -759,18 +679,8 @@ public sealed partial class SqliteTelemetryStore : IUpsSnapshotSink, IUpsEventSi
 
             PRAGMA user_version=2;
             """;
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        ExecuteWrite(command);
     }
-
-    private abstract record HistoryWriteRequest;
-
-    private sealed record SnapshotWriteRequest(UpsSnapshot Snapshot) : HistoryWriteRequest;
-
-    private sealed record EventWriteRequest(UpsEvent Event) : HistoryWriteRequest;
-
-    private sealed record HealthWriteRequest(BatteryHealthObservation Observation) : HistoryWriteRequest;
-
-    private sealed record FlushWriteRequest(TaskCompletionSource Completion) : HistoryWriteRequest;
 
     private sealed record RawValueCheckpoint(
         double NumericValue,

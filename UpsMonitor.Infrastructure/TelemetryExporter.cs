@@ -76,6 +76,7 @@ public static class TelemetryExporter
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
             DefaultTimeout = 5,
         }.ToString();
 
@@ -154,6 +155,7 @@ public static class TelemetryExporter
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
             DefaultTimeout = 5,
         }.ToString();
 
@@ -249,6 +251,7 @@ public static class TelemetryExporter
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
             DefaultTimeout = 5,
         }.ToString();
 
